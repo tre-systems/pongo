@@ -10,6 +10,8 @@ pub struct LocalStepResult {
     pub paddle_right_y: f32,
     pub score_left: u8,
     pub score_right: u8,
+    pub hit_paddle: bool,
+    pub hit_wall: bool,
 }
 
 /// An offline VS-AI game. Wraps one [`Simulation`] and drives the right paddle
@@ -65,6 +67,8 @@ impl LocalGame {
             paddle_right_y,
             score_left: self.sim.score.left,
             score_right: self.sim.score.right,
+            hit_paddle: self.sim.events.ball_hit_paddle,
+            hit_wall: self.sim.events.ball_hit_wall,
         }
     }
 }

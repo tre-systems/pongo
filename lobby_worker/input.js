@@ -177,4 +177,61 @@ export function setupInput(client, sendInput) {
   document.addEventListener("mouseup", () => {
     if (isPointerDown) handlePointerEnd();
   });
+
+  // --- Direct Touch-Drag on the Court Canvas ---
+  const canvas = document.getElementById("canvas");
+  let activeCanvasTouchId = null;
+
+  const updateCanvasTouch = (touch) => {
+    if (!canvas || !client) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const normalizedY = (touch.clientY - rect.top) / rect.height;
+    client.set_pointer_y(normalizedY);
+    sendInput();
+  };
+
+  if (canvas) {
+    canvas.addEventListener(
+      "touchstart",
+      (e) => {
+        if (!document.body.classList.contains("game-active")) return;
+        if (activeCanvasTouchId !== null || e.changedTouches.length === 0) return;
+        e.preventDefault();
+        const touch = e.changedTouches[0];
+        activeCanvasTouchId = touch.identifier;
+        updateCanvasTouch(touch);
+      },
+      { passive: false }
+    );
+
+    canvas.addEventListener(
+      "touchmove",
+      (e) => {
+        if (activeCanvasTouchId === null) return;
+        for (const touch of e.changedTouches) {
+          if (touch.identifier === activeCanvasTouchId) {
+            e.preventDefault();
+            updateCanvasTouch(touch);
+            break;
+          }
+        }
+      },
+      { passive: false }
+    );
+
+    const endCanvasTouch = (e) => {
+      if (activeCanvasTouchId === null) return;
+      for (const touch of e.changedTouches) {
+        if (touch.identifier === activeCanvasTouchId) {
+          activeCanvasTouchId = null;
+          if (client) client.clear_pointer_y();
+          break;
+        }
+      }
+    };
+
+    canvas.addEventListener("touchend", endCanvasTouch);
+    canvas.addEventListener("touchcancel", endCanvasTouch);
+  }
 }

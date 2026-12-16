@@ -34,6 +34,31 @@ impl InputDeduplicator {
     }
 }
 
+/// Advance the local paddle position for one render frame using either a direct
+/// pointer target Y (touch-drag on the court) or a discrete direction (-1/0/1).
+/// Speed and bounds come from `game_core::Params` so local motion matches the
+/// authoritative server's speed validation.
+pub fn step_local_paddle(
+    current_y: f32,
+    paddle_dir: i8,
+    pointer_target_y: Option<f32>,
+    dt: f32,
+) -> f32 {
+    let half_height = game_core::Params::PADDLE_HEIGHT / 2.0;
+    let max_y = game_core::Params::ARENA_HEIGHT - half_height;
+    let max_move = game_core::Params::PADDLE_SPEED * dt.max(0.0);
+
+    let next_y = if let Some(target_y) = pointer_target_y {
+        let clamped_target = target_y.clamp(half_height, max_y);
+        let diff = clamped_target - current_y;
+        current_y + diff.clamp(-max_move, max_move)
+    } else {
+        current_y + paddle_dir as f32 * max_move
+    };
+
+    next_y.clamp(half_height, max_y)
+}
+
 pub fn handle_key_down(key: &str, current_dir: i8) -> i8 {
     match key {
         "ArrowUp" | "w" | "W" => -1,
@@ -86,5 +111,24 @@ mod tests {
             dedup.should_send(12.25),
             "reset forces the next poll to send on reconnect/rematch"
         );
+    }
+
+    #[test]
+    fn test_step_local_paddle_pointer_respects_speed_and_bounds() {
+        let dt = 0.05; // 18 u/s * 0.05s = 0.9 units max
+        let moved = step_local_paddle(12.0, 0, Some(20.0), dt);
+        assert!(
+            (moved - 12.9).abs() < 1e-4,
+            "pointer target is speed-capped"
+        );
+
+        let snapped = step_local_paddle(12.0, 0, Some(12.2), dt);
+        assert!((snapped - 12.2).abs() < 1e-4, "close target lands cleanly");
+
+        let top_clamped = step_local_paddle(2.1, 0, Some(-5.0), dt);
+        assert_eq!(top_clamped, 2.0, "clamped to top arena boundary");
+
+        let dir_moved = step_local_paddle(12.0, -1, None, dt);
+        assert!((dir_moved - 11.1).abs() < 1e-4, "direction fallback works");
     }
 }

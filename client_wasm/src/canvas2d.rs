@@ -16,9 +16,11 @@ const PADDLE_RIGHT_X: f32 = ARENA_W - 1.5;
 const TRAIL_LEN: usize = 6;
 
 pub struct Renderer {
+    canvas: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
     width: f64,
     height: f64,
+    dpr: f64,
     trail: Vec<(f32, f32)>,
 }
 
@@ -33,11 +35,34 @@ impl Renderer {
             .dyn_into::<CanvasRenderingContext2d>()
             .map_err(|_| "object is not a CanvasRenderingContext2d".to_string())?;
         Ok(Self {
+            canvas,
             ctx,
             width,
             height,
+            dpr: 1.0,
             trail: Vec::with_capacity(TRAIL_LEN),
         })
+    }
+
+    /// Resize the canvas backing store to match CSS pixels * `dpr` for sharp HiDPI rendering.
+    pub fn resize(&mut self, css_width: f64, css_height: f64, dpr: f64) {
+        if css_width < 1.0 || css_height < 1.0 {
+            return;
+        }
+        let clamped_dpr = dpr.clamp(1.0, 3.0);
+        let target_w = (css_width * clamped_dpr).round().max(1.0) as u32;
+        let target_h = (css_height * clamped_dpr).round().max(1.0) as u32;
+        if self.canvas.width() == target_w
+            && self.canvas.height() == target_h
+            && (self.dpr - clamped_dpr).abs() < 1e-3
+        {
+            return;
+        }
+        self.canvas.set_width(target_w);
+        self.canvas.set_height(target_h);
+        self.width = target_w as f64;
+        self.height = target_h as f64;
+        self.dpr = clamped_dpr;
     }
 
     pub fn clear_trail(&mut self) {
@@ -87,7 +112,7 @@ impl Renderer {
         self.draw_ball_trail(sx, sy)?;
 
         self.ctx.set_shadow_color("rgba(246, 248, 250, 0.45)");
-        self.ctx.set_shadow_blur(10.0);
+        self.ctx.set_shadow_blur(10.0 * self.dpr);
         self.ctx.set_fill_style_str("#f6f8fa");
         self.ctx.begin_path();
         self.ctx
@@ -106,14 +131,16 @@ impl Renderer {
     }
 
     fn draw_court_markings(&self, sx: f64, sy: f64) -> Result<(), String> {
+        let rail_h = (2.0 * self.dpr).round();
         // Top and bottom court rail accents.
         self.ctx.set_fill_style_str("#1a222a");
-        self.ctx.fill_rect(0.0, 0.0, self.width, 2.0);
-        self.ctx.fill_rect(0.0, self.height - 2.0, self.width, 2.0);
+        self.ctx.fill_rect(0.0, 0.0, self.width, rail_h);
+        self.ctx
+            .fill_rect(0.0, self.height - rail_h, self.width, rail_h);
 
         // Center face-off circle.
         self.ctx.set_stroke_style_str("#1a222a");
-        self.ctx.set_line_width(1.5);
+        self.ctx.set_line_width(1.5 * self.dpr);
         self.ctx.begin_path();
         self.ctx
             .arc(
@@ -128,11 +155,13 @@ impl Renderer {
 
         // Dashed center net.
         self.ctx.set_fill_style_str("#25303b");
+        let dash_w = (2.0 * self.dpr).round();
         let dash_h = 0.6 * sy;
         let step = 1.35 * sy;
         let mut y = 0.55 * sy;
         while y + dash_h <= self.height - 0.3 * sy {
-            self.ctx.fill_rect(self.width / 2.0 - 1.0, y, 2.0, dash_h);
+            self.ctx
+                .fill_rect(self.width / 2.0 - dash_w / 2.0, y, dash_w, dash_h);
             y += step;
         }
 
@@ -194,11 +223,11 @@ impl Renderer {
 
         if is_mine {
             self.ctx.set_shadow_color("rgba(57, 255, 20, 0.35)");
-            self.ctx.set_shadow_blur(12.0);
+            self.ctx.set_shadow_blur(12.0 * self.dpr);
             self.ctx.set_fill_style_str("#4ade80");
         } else {
             self.ctx.set_shadow_color("rgba(118, 239, 172, 0.22)");
-            self.ctx.set_shadow_blur(8.0);
+            self.ctx.set_shadow_blur(8.0 * self.dpr);
             self.ctx.set_fill_style_str("#76efac");
         }
         self.ctx.fill_rect(x, y, w, h);
@@ -207,12 +236,18 @@ impl Renderer {
         self.ctx.set_shadow_blur(0.0);
         self.ctx
             .set_fill_style_str(if is_mine { "#d9f99d" } else { "#bbf7d0" });
+        let strip_w = (2.0 * self.dpr).round();
+        let strip_pad = (2.0 * self.dpr).round();
         let strip_x = if center_x < ARENA_W / 2.0 {
-            x + w - 2.0
+            x + w - strip_w
         } else {
             x
         };
-        self.ctx
-            .fill_rect(strip_x, y + 2.0, 2.0, (h - 4.0).max(1.0));
+        self.ctx.fill_rect(
+            strip_x,
+            y + strip_pad,
+            strip_w,
+            (h - strip_pad * 2.0).max(1.0),
+        );
     }
 }

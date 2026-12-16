@@ -66,25 +66,40 @@ test.describe("Pongo smoke & accessibility", () => {
 });
 
 test.describe("Pongo responsive layout", () => {
-  test("desktop uses two-column stage with telemetry and controls legend", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto("/");
-    await expect(page.locator("#playBtn")).toBeEnabled({ timeout: 15000 });
+  test("desktop uses two-column stage with telemetry, controls legend, and HiDPI canvas", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      deviceScaleFactor: 2,
+    });
+    const page = await context.newPage();
 
-    await expect(page.locator("#metrics")).toBeVisible();
-    await expect(page.locator(".controls-info")).toBeVisible();
-    await expect(page.locator("#popOutBtn")).toBeVisible();
+    try {
+      await page.goto("/");
+      await expect(page.locator("#playBtn")).toBeEnabled({ timeout: 15000 });
 
-    const gameBox = await page.locator("#gameContainer").boundingBox();
-    const panelBox = await page.locator("#sidePanel").boundingBox();
-    expect(gameBox).not.toBeNull();
-    expect(panelBox).not.toBeNull();
-    expect(gameBox.x + gameBox.width).toBeLessThanOrEqual(panelBox.x + 2);
+      await expect(page.locator("#metrics")).toBeVisible();
+      await expect(page.locator(".controls-info")).toBeVisible();
+      await expect(page.locator("#popOutBtn")).toBeVisible();
 
-    const hasOverflow = await page.evaluate(
-      () => document.documentElement.scrollWidth > window.innerWidth
-    );
-    expect(hasOverflow).toBe(false);
+      const gameBox = await page.locator("#gameContainer").boundingBox();
+      const panelBox = await page.locator("#sidePanel").boundingBox();
+      expect(gameBox).not.toBeNull();
+      expect(panelBox).not.toBeNull();
+      expect(gameBox.x + gameBox.width).toBeLessThanOrEqual(panelBox.x + 2);
+
+      // Backing store scales by devicePixelRatio for sharp Retina rendering.
+      const canvasBackingWidth = await page.locator("#canvas").evaluate((c) => c.width);
+      expect(canvasBackingWidth).toBeGreaterThanOrEqual(Math.round(gameBox.width * 1.9));
+
+      const hasOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth
+      );
+      expect(hasOverflow).toBe(false);
+    } finally {
+      await context.close();
+    }
   });
 
   test("mobile stacks cleanly, preserves 320px reflow, and shows touch controls during play", async ({
@@ -95,6 +110,8 @@ test.describe("Pongo responsive layout", () => {
       hasTouch: true,
     });
     const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
 
     try {
       await page.goto("/");
@@ -126,6 +143,43 @@ test.describe("Pongo responsive layout", () => {
       const touchBox = await touchUp.boundingBox();
       expect(touchBox.width).toBeGreaterThanOrEqual(44);
       expect(touchBox.height).toBeGreaterThanOrEqual(44);
+
+      // Direct touch-drag on the court canvas drives the paddle without errors.
+      await page.locator("#canvas").evaluate((canvas) => {
+        const rect = canvas.getBoundingClientRect();
+        const mkTouch = (y) =>
+          new Touch({
+            identifier: 1,
+            target: canvas,
+            clientX: rect.left + 40,
+            clientY: rect.top + y,
+          });
+        const t1 = mkTouch(rect.height * 0.25);
+        canvas.dispatchEvent(
+          new TouchEvent("touchstart", {
+            touches: [t1],
+            changedTouches: [t1],
+            cancelable: true,
+          })
+        );
+        const t2 = mkTouch(rect.height * 0.75);
+        canvas.dispatchEvent(
+          new TouchEvent("touchmove", {
+            touches: [t2],
+            changedTouches: [t2],
+            cancelable: true,
+          })
+        );
+        canvas.dispatchEvent(
+          new TouchEvent("touchend", {
+            touches: [],
+            changedTouches: [t2],
+            cancelable: true,
+          })
+        );
+      });
+      await page.waitForTimeout(150);
+      expect(errors, `unexpected mobile errors: ${errors.join("; ")}`).toHaveLength(0);
     } finally {
       await context.close();
     }

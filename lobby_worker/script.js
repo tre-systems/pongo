@@ -43,6 +43,7 @@ let client = null;
 let renderLoopId = null;
 let currentMatchCode = null;
 let currentPlayerId = null;
+let canvasResizeObserved = false;
 
 const rustFsm = new GameFsm();
 
@@ -160,10 +161,36 @@ const FSM = {
   },
 };
 
+function syncCanvasResolution() {
+  if (!client) return;
+  const canvas = document.getElementById("canvas");
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 1 || rect.height < 1) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  client.resize(rect.width, rect.height, dpr);
+  if (FSM.state !== GameState.PLAYING_LOCAL && FSM.state !== GameState.PLAYING_MULTI) {
+    client.draw_snapshot();
+  }
+}
+
+function observeCanvasResize() {
+  if (canvasResizeObserved) return;
+  canvasResizeObserved = true;
+  const container = document.getElementById("gameContainer");
+  if (container && typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => syncCanvasResolution());
+    ro.observe(container);
+  }
+  window.addEventListener("resize", syncCanvasResolution);
+}
+
 async function ensureClient() {
   if (!client) {
     const canvas = document.getElementById("canvas");
     client = await new WasmClient(canvas);
+    observeCanvasResize();
+    syncCanvasResolution();
     client.draw_snapshot();
   }
   return client;
@@ -365,6 +392,10 @@ function startRenderLoop() {
     if (client) {
       try {
         client.render();
+        const soundMask = client.take_sound_events();
+        if (soundMask & 1) playSound("paddle");
+        if (soundMask & 2) playSound("wall");
+
         const metrics = client.get_metrics();
         if (metrics.length >= 2) {
           updateMetricsDisplay(metrics[0], metrics[1]);

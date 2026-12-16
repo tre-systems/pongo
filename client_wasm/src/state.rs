@@ -187,6 +187,34 @@ impl Default for GameState {
     }
 }
 
+/// Infer paddle and wall bounce sound cues between two consecutive multiplayer
+/// snapshots without changing the wire protocol.
+///
+/// Returns `(hit_paddle, hit_wall)`. Ignores score changes, non-monotonic ticks,
+/// and fresh serves (where previous velocity was zero).
+pub fn detect_snapshot_hits(prev: &GameStateSnapshot, next: &GameStateSnapshot) -> (bool, bool) {
+    if prev.tick == 0
+        || next.tick <= prev.tick
+        || next.score_left != prev.score_left
+        || next.score_right != prev.score_right
+    {
+        return (false, false);
+    }
+
+    let hit_paddle = prev.ball_vx != 0.0
+        && next.ball_vx != 0.0
+        && prev.ball_vx.signum() != next.ball_vx.signum();
+
+    // Paddle collisions can also flip Y velocity via hit angle/spin; only emit a
+    // wall cue when Y velocity flipped without a concurrent paddle reflection.
+    let hit_wall = !hit_paddle
+        && prev.ball_vy != 0.0
+        && next.ball_vy != 0.0
+        && prev.ball_vy.signum() != next.ball_vy.signum();
+
+    (hit_paddle, hit_wall)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,5 +358,46 @@ mod tests {
             coarse.get_paddle_left_y(),
             fine.get_paddle_left_y()
         );
+    }
+
+    #[test]
+    fn test_detect_snapshot_hits_paddle_and_wall() {
+        let base = GameStateSnapshot {
+            tick: 30,
+            ball_x: 16.0,
+            ball_y: 12.0,
+            ball_vx: 12.0,
+            ball_vy: 6.0,
+            paddle_left_y: 12.0,
+            paddle_right_y: 12.0,
+            score_left: 0,
+            score_right: 0,
+        };
+
+        // Paddle reflection flips vx (and may also flip vy): reports paddle only.
+        let paddle_hit = GameStateSnapshot {
+            tick: 33,
+            ball_vx: -12.6,
+            ball_vy: -4.0,
+            ..base.clone()
+        };
+        assert_eq!(detect_snapshot_hits(&base, &paddle_hit), (true, false));
+
+        // Wall reflection flips vy while vx keeps sign: reports wall hit.
+        let wall_hit = GameStateSnapshot {
+            tick: 33,
+            ball_vy: -6.0,
+            ..base.clone()
+        };
+        assert_eq!(detect_snapshot_hits(&base, &wall_hit), (false, true));
+
+        // Goal / score change does not trigger false bounce audio.
+        let scored = GameStateSnapshot {
+            tick: 33,
+            ball_vx: -12.0,
+            score_left: 1,
+            ..base.clone()
+        };
+        assert_eq!(detect_snapshot_hits(&base, &scored), (false, false));
     }
 }

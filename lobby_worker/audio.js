@@ -68,10 +68,10 @@ export function playSound(type) {
 
   switch (type) {
     case "paddle":
-      playTone(440, "sine", 0.09);
+      playTone(520, "triangle", 0.075, 0.07, 0.006);
       break;
     case "wall":
-      playTone(220, "sine", 0.07);
+      playTone(260, "sine", 0.06, 0.06, 0.006);
       break;
     case "score": {
       const osc = audioCtx.createOscillator();
