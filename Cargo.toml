@@ -16,3 +16,8 @@ license = "MIT"
 description = "A Pong game with Rust, WebAssembly, and Cloudflare Durable Objects."
 repository = "https://github.com/tre-systems/pongo"
 
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+

@@ -5,7 +5,7 @@ import { isScannerTransaction } from "./scanner-transactions.mjs";
 
 let initPromise;
 async function ensureInit() {
-  if (!initPromise) initPromise = init(wasmUrl);
+  if (!initPromise) initPromise = init({ module_or_path: wasmUrl });
   await initPromise;
 }
 

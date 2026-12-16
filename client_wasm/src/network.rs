@@ -14,11 +14,15 @@ pub fn handle_message(msg: S2C, game_state: &mut GameState) -> Result<(), String
             game_state.match_event = MatchEvent::MatchFound;
         }
         S2C::Countdown { seconds } => {
-            game_state.reset();
+            // Reset only when transitioning out of a completed match (rematch).
+            // During a reconnect resume (winner is None), keep the buffered
+            // snapshot so the court and score don't blip to 0:0.
+            if game_state.winner.is_some() {
+                game_state.reset();
+            }
             game_state.match_event = MatchEvent::Countdown(seconds);
         }
         S2C::GameStart => {
-            game_state.reset();
             game_state.match_event = MatchEvent::GameStart;
         }
         S2C::GameState(snapshot) => {
@@ -74,4 +78,52 @@ pub fn create_ping_message(t_ms: u32) -> Result<Vec<u8>, String> {
     C2S::Ping { t_ms }
         .to_bytes()
         .map_err(|e| format!("Failed to serialize ping message: {:?}", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proto::GameStateSnapshot;
+
+    #[test]
+    fn test_reconnect_countdown_and_gamestart_preserve_snapshot() {
+        let mut gs = GameState::new();
+        gs.set_player_id(0);
+        gs.set_scores(3, 2);
+        gs.set_current(GameStateSnapshot {
+            tick: 240,
+            ball_x: 21.5,
+            ball_y: 8.5,
+            ball_vx: 12.0,
+            ball_vy: -4.0,
+            paddle_left_y: 6.0,
+            paddle_right_y: 17.0,
+            score_left: 3,
+            score_right: 2,
+        });
+        gs.snap_display_to_current();
+
+        handle_message(S2C::Countdown { seconds: 3 }, &mut gs).unwrap();
+        assert_eq!(gs.get_scores(), (3, 2));
+        assert_eq!(gs.get_ball_x(), 21.5);
+        assert_eq!(gs.get_paddle_left_y(), 6.0);
+        assert_eq!(gs.match_event, MatchEvent::Countdown(3));
+
+        handle_message(S2C::GameStart, &mut gs).unwrap();
+        assert_eq!(gs.get_scores(), (3, 2));
+        assert_eq!(gs.get_ball_x(), 21.5);
+        assert_eq!(gs.match_event, MatchEvent::GameStart);
+    }
+
+    #[test]
+    fn test_rematch_countdown_resets_finished_match() {
+        let mut gs = GameState::new();
+        gs.set_scores(5, 3);
+        gs.set_winner(0);
+
+        handle_message(S2C::Countdown { seconds: 3 }, &mut gs).unwrap();
+        assert_eq!(gs.get_scores(), (0, 0));
+        assert!(gs.winner.is_none());
+        assert_eq!(gs.match_event, MatchEvent::Countdown(3));
+    }
 }

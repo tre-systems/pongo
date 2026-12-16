@@ -12,6 +12,8 @@ const APP_SHELL = [
   "/style.css",
   "/manifest.webmanifest",
   "/script.js",
+  "/ui.js",
+  "/network.js",
   "/pwa.js",
   "/pwa-lifecycle.mjs",
   "/wasm.js",

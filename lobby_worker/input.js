@@ -3,19 +3,30 @@
 // module stays decoupled from the FSM/networking core. Listeners attach once.
 let inputSetup = false;
 
+function isTextInputFocused(target) {
+  return (
+    target instanceof HTMLElement &&
+    (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+  );
+}
+
 export function setupInput(client, sendInput) {
   if (inputSetup) return;
   inputSetup = true;
 
   const pressedKeys = new Set();
+  const gameKeys = ["ArrowUp", "ArrowDown", "w", "W", "s", "S"];
+  const upKeys = ["ArrowUp", "w", "W"];
+  const downKeys = ["ArrowDown", "s", "S"];
+
   window.addEventListener(
     "keydown",
     (e) => {
-      const gameKeys = ["ArrowUp", "ArrowDown", "w", "W", "s", "S"];
+      if (isTextInputFocused(e.target) || !document.body.classList.contains("game-active")) {
+        return;
+      }
       if (gameKeys.includes(e.key)) {
         e.preventDefault();
-        const upKeys = ["ArrowUp", "w", "W"];
-        const downKeys = ["ArrowDown", "s", "S"];
         if (upKeys.includes(e.key)) {
           downKeys.forEach((key) => {
             if (pressedKeys.has(key)) {
@@ -45,11 +56,13 @@ export function setupInput(client, sendInput) {
   window.addEventListener(
     "keyup",
     (e) => {
-      const gameKeys = ["ArrowUp", "ArrowDown", "w", "W", "s", "S"];
-      if (gameKeys.includes(e.key)) {
-        e.preventDefault();
-        pressedKeys.delete(e.key);
+      if (isTextInputFocused(e.target) && !pressedKeys.has(e.key)) {
+        return;
       }
+      if (gameKeys.includes(e.key) && document.body.classList.contains("game-active")) {
+        e.preventDefault();
+      }
+      pressedKeys.delete(e.key);
       if (client) {
         client.on_key_up(e);
         sendInput();
@@ -64,15 +77,17 @@ export function setupInput(client, sendInput) {
   let currentTouchDir = 0;
   let isPointerDown = false;
 
+  const findTouchBtn = (target) =>
+    target instanceof Element ? target.closest(".touch-btn") : null;
+
   const handlePointerUpdate = (x, y) => {
-    const target = document.elementFromPoint(x, y);
+    const target = findTouchBtn(document.elementFromPoint(x, y));
 
     let newDir = 0;
-    if (target && target.classList.contains("touch-btn")) {
+    if (target) {
       newDir = target.dataset.dir === "up" ? -1 : 1;
     }
 
-    // Update visual state of all buttons
     document.querySelectorAll(".touch-btn").forEach((btn) => {
       if (newDir !== 0 && btn.dataset.dir === (newDir === -1 ? "up" : "down")) {
         btn.classList.add("pressed");
@@ -81,15 +96,12 @@ export function setupInput(client, sendInput) {
       }
     });
 
-    // Update game input
     if (newDir !== currentTouchDir) {
       if (!client) return;
 
-      // Release old direction
       if (currentTouchDir === -1) client.handle_key_string(UP_KEY, false);
       if (currentTouchDir === 1) client.handle_key_string(DOWN_KEY, false);
 
-      // Press new direction
       if (newDir === -1) client.handle_key_string(UP_KEY, true);
       if (newDir === 1) client.handle_key_string(DOWN_KEY, true);
 
@@ -101,12 +113,10 @@ export function setupInput(client, sendInput) {
   const handlePointerEnd = () => {
     isPointerDown = false;
 
-    // Clear visuals
     document.querySelectorAll(".touch-btn").forEach((btn) => {
       btn.classList.remove("pressed");
     });
 
-    // Release input
     if (currentTouchDir !== 0 && client) {
       if (currentTouchDir === -1) client.handle_key_string(UP_KEY, false);
       if (currentTouchDir === 1) client.handle_key_string(DOWN_KEY, false);
@@ -115,13 +125,11 @@ export function setupInput(client, sendInput) {
     }
   };
 
-  // --- Touch Event Listeners ---
   document.addEventListener(
     "touchstart",
     (e) => {
-      if (e.target.classList.contains("touch-btn")) {
+      if (findTouchBtn(e.target)) {
         e.preventDefault();
-        // True while a touch or mouse press is held on a control.
         isPointerDown = true;
         if (e.touches.length > 0) {
           handlePointerUpdate(e.touches[0].clientX, e.touches[0].clientY);
@@ -134,8 +142,7 @@ export function setupInput(client, sendInput) {
   document.addEventListener(
     "touchmove",
     (e) => {
-      // Allow sliding if we're "active" or simply if moving over buttons
-      if (isPointerDown || e.target.classList.contains("touch-btn")) {
+      if (isPointerDown || findTouchBtn(e.target)) {
         e.preventDefault();
         if (e.touches.length > 0) {
           handlePointerUpdate(e.touches[0].clientX, e.touches[0].clientY);
@@ -146,20 +153,15 @@ export function setupInput(client, sendInput) {
   );
 
   document.addEventListener("touchend", () => {
-    if (isPointerDown) {
-      handlePointerEnd();
-    }
+    if (isPointerDown) handlePointerEnd();
   });
 
   document.addEventListener("touchcancel", () => {
-    if (isPointerDown) {
-      handlePointerEnd();
-    }
+    if (isPointerDown) handlePointerEnd();
   });
 
-  // --- Mouse Event Listeners (Desktop Testing) ---
   document.addEventListener("mousedown", (e) => {
-    if (e.target.classList.contains("touch-btn")) {
+    if (findTouchBtn(e.target)) {
       isPointerDown = true;
       handlePointerUpdate(e.clientX, e.clientY);
     }
@@ -167,14 +169,12 @@ export function setupInput(client, sendInput) {
 
   document.addEventListener("mousemove", (e) => {
     if (isPointerDown) {
-      e.preventDefault(); // Prevent text selection while dragging
+      e.preventDefault();
       handlePointerUpdate(e.clientX, e.clientY);
     }
   });
 
   document.addEventListener("mouseup", () => {
-    if (isPointerDown) {
-      handlePointerEnd();
-    }
+    if (isPointerDown) handlePointerEnd();
   });
 }

@@ -9,6 +9,24 @@ use worker::*;
 /// How long a dropped player's slot is held for reconnection before forfeiting (ms).
 pub const RECONNECT_GRACE_MS: u64 = 20_000;
 
+/// Seconds of inactivity before an idle client is removed by the alarm loop.
+pub const IDLE_TIMEOUT_SECS: u64 = 120;
+
+/// Alarm cadence during `Playing` (~20 Hz), matching the snapshot broadcast rate.
+/// Each wake steps the 60 Hz simulation (`Params::FIXED_DT`) ~3 times via the accumulator.
+pub const PLAYING_ALARM_INTERVAL_MS: u64 = 50;
+
+/// Alarm cadence during `Waiting`, `Paused`, and `GameOver` for idle/grace checks.
+pub const IDLE_CHECK_ALARM_INTERVAL_MS: u64 = 500;
+
+/// Alarm cadence during `Countdown`.
+pub const COUNTDOWN_ALARM_INTERVAL_MS: u64 = 1000;
+
+/// Accumulator threshold per `Simulation::step()` (~60 Hz, chosen so 3 steps fit cleanly in 50 ms).
+const SIM_STEP_MS: f32 = 16.666;
+const MAX_ACCUMULATOR_MS: u64 = 150;
+const MAX_STEPS_PER_ALARM: u32 = 10;
+
 /// Server-side match lifecycle state
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchState {
@@ -295,8 +313,97 @@ impl GameState {
             self.env
                 .log("DO: Countdown complete, starting game!".to_string());
             self.match_state = MatchState::Playing;
+            self.last_tick_time = self.env.now();
+            self.accumulator = 0.0;
             self.broadcast_to_all(&S2C::GameStart);
         }
+    }
+
+    /// Process one Durable Object alarm wakeup: reap idle clients, enforce
+    /// reconnect-grace expiry, tick countdowns, or step the 60 Hz simulation
+    /// up to the 20 Hz broadcast interval.
+    ///
+    /// Returns `Some(next_delay_ms)` to reschedule the alarm, or `None` when
+    /// no clients remain.
+    pub fn process_alarm(&mut self) -> Option<u64> {
+        let now_ms = self.env.now();
+        let now_seconds = now_ms / 1000;
+        let mut clients_to_remove = Vec::new();
+
+        for (player_id, client_info) in self.clients.iter() {
+            let elapsed = now_seconds.saturating_sub(client_info.last_activity);
+            if elapsed > IDLE_TIMEOUT_SECS {
+                self.env.log(format!(
+                    "DO: Client {} idle for {}s (now: {}, last: {}), disconnecting",
+                    player_id, elapsed, now_seconds, client_info.last_activity
+                ));
+                clients_to_remove.push(*player_id);
+            }
+        }
+
+        for player_id in clients_to_remove {
+            self.remove_player(player_id);
+        }
+
+        if self.clients.is_empty() {
+            self.env
+                .log("DO: No clients remaining, stopping alarm loop".to_string());
+            return None;
+        }
+
+        let next_alarm_ms = match self.match_state {
+            MatchState::Waiting | MatchState::GameOver => IDLE_CHECK_ALARM_INTERVAL_MS,
+            MatchState::Countdown => {
+                self.tick_countdown();
+                if self.match_state == MatchState::Playing {
+                    PLAYING_ALARM_INTERVAL_MS
+                } else {
+                    COUNTDOWN_ALARM_INTERVAL_MS
+                }
+            }
+            MatchState::Playing => {
+                let elapsed_ms = now_ms.saturating_sub(self.last_tick_time);
+                self.last_tick_time = now_ms;
+
+                self.accumulator += elapsed_ms.min(MAX_ACCUMULATOR_MS) as f32;
+
+                let mut steps_run = 0;
+                while self.accumulator >= SIM_STEP_MS && steps_run < MAX_STEPS_PER_ALARM {
+                    self.step();
+                    self.accumulator -= SIM_STEP_MS;
+                    steps_run += 1;
+                }
+
+                if steps_run > 4 && self.tick % 60 == 0 {
+                    self.env.log(format!(
+                        "DO: Catching up, ran {steps_run} steps in one alarm"
+                    ));
+                }
+
+                if steps_run > 0 {
+                    self.broadcast_state();
+                }
+
+                PLAYING_ALARM_INTERVAL_MS
+            }
+            MatchState::Paused => {
+                // Sim is frozen awaiting reconnect; forfeit once the grace window passes.
+                if now_ms >= self.reconnect_deadline_ms {
+                    let dropped =
+                        self.clients
+                            .iter()
+                            .find_map(|(&p, info)| if !info.connected { Some(p) } else { None });
+                    if let Some(pid) = dropped {
+                        self.env
+                            .log("DO: Reconnect grace expired; forfeiting".to_string());
+                        self.remove_player(pid);
+                    }
+                }
+                IDLE_CHECK_ALARM_INTERVAL_MS
+            }
+        };
+
+        Some(next_alarm_ms)
     }
 
     pub fn step(&mut self) -> Option<u8> {

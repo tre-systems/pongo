@@ -36,7 +36,7 @@ See **[ARCHITECTURE.md](ARCHITECTURE.md)** for the system diagram and component 
 
 - **Shared `game_core`** — The same deterministic physics runs the offline game and the authoritative server
 - **Binary protocol** — Minimal `postcard` serialization over WebSocket
-- **Durable Objects** — Each match is a stateful instance with 60Hz game loop
+- **Durable Objects** — Each match is a stateful instance running a 60Hz fixed-timestep simulation on a 20Hz alarm loop
 - **Installable PWA** — A service worker caches the app shell, so the menu and VS-AI game work offline; an in-app prompt offers updates
 
 ## Project Structure

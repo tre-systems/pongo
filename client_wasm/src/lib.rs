@@ -5,6 +5,12 @@
 // off-wasm.
 mod fsm;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod input;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod network;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod simulation;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod state;
 
 // Re-export FSM types (always available)
@@ -13,12 +19,6 @@ pub use fsm::{FsmState, GameAction, GameFsm};
 // Everything below requires wasm32
 #[cfg(target_arch = "wasm32")]
 mod canvas2d;
-#[cfg(target_arch = "wasm32")]
-mod input;
-#[cfg(target_arch = "wasm32")]
-mod network;
-#[cfg(target_arch = "wasm32")]
-mod simulation;
 
 #[cfg(target_arch = "wasm32")]
 use canvas2d::Renderer;
@@ -50,6 +50,7 @@ pub struct Client {
     local_paddle_y: f32,
     local_paddle_initialized: bool,
     input_seq: u32,
+    input_dedup: input::InputDeduplicator,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -81,6 +82,7 @@ impl WasmClient {
             local_paddle_y: 12.0,
             local_paddle_initialized: false,
             input_seq: 0,
+            input_dedup: input::InputDeduplicator::new(),
         }))
     }
 
@@ -118,27 +120,26 @@ impl WasmClient {
             while client.sim_accumulator >= SIM_FIXED_DT {
                 client.sim_accumulator -= SIM_FIXED_DT;
 
-                let (winner, ball_data, left_y, right_y, score_left, score_right) =
-                    local_game.step(client.local_paddle_y);
+                let step = local_game.step(client.local_paddle_y);
 
-                if let Some(w) = winner {
+                if let Some(w) = step.winner {
                     client.game_state.set_winner(w);
                 }
 
-                if let Some((ball_pos, ball_vel)) = ball_data {
-                    client.game_state.set_current(proto::GameStateSnapshot {
-                        ball_x: ball_pos.x,
-                        ball_y: ball_pos.y,
-                        paddle_left_y: left_y,
-                        paddle_right_y: right_y,
-                        ball_vx: ball_vel.x,
-                        ball_vy: ball_vel.y,
-                        tick: 0,
-                        score_left,
-                        score_right,
-                    });
-                }
-                client.game_state.set_scores(score_left, score_right);
+                client.game_state.set_current(proto::GameStateSnapshot {
+                    ball_x: step.ball_pos.x,
+                    ball_y: step.ball_pos.y,
+                    paddle_left_y: step.paddle_left_y,
+                    paddle_right_y: step.paddle_right_y,
+                    ball_vx: step.ball_vel.x,
+                    ball_vy: step.ball_vel.y,
+                    tick: 0,
+                    score_left: step.score_left,
+                    score_right: step.score_right,
+                });
+                client
+                    .game_state
+                    .set_scores(step.score_left, step.score_right);
             }
         }
     }
@@ -171,13 +172,17 @@ impl WasmClient {
             .clamp(half_height, ARENA_HEIGHT - half_height);
 
         // FPS calculation
-        client.fps_frame_count += 1;
-        let now_sec = now_ms / 1000.0;
-        if now_sec - (client.fps_last_update / 1000.0) >= 1.0 {
-            let time_diff_sec = (now_ms - client.fps_last_update) / 1000.0;
-            client.fps = client.fps_frame_count as f32 / time_diff_sec as f32;
-            client.fps_frame_count = 0;
+        if client.fps_last_update == 0.0 {
             client.fps_last_update = now_ms;
+            client.fps_frame_count = 0;
+        } else {
+            client.fps_frame_count += 1;
+            let elapsed_sec = (now_ms - client.fps_last_update) / 1000.0;
+            if elapsed_sec >= 0.5 {
+                client.fps = client.fps_frame_count as f32 / elapsed_sec as f32;
+                client.fps_frame_count = 0;
+                client.fps_last_update = now_ms;
+            }
         }
 
         client.game_state.update_interpolation(render_dt);
@@ -209,12 +214,34 @@ impl WasmClient {
             return Ok(());
         }
 
-        // Check for state changes that require local reset
+        // Check for state changes that require local reset vs reconnect preservation.
+        let is_rematch_countdown =
+            matches!(msg, proto::S2C::Countdown { .. }) && client.game_state.winner.is_some();
         match msg {
-            proto::S2C::MatchFound | proto::S2C::Countdown { .. } => {
+            proto::S2C::Welcome { .. } => {
+                client.local_paddle_initialized = false;
+                client.input_dedup.reset();
+            }
+            proto::S2C::MatchFound => {
                 client.local_paddle_y = 12.0;
                 client.local_paddle_initialized = false;
-                // Reset timing to prevent massive dt on first frame
+                client.input_dedup.reset();
+                client.renderer.clear_trail();
+                client.last_frame_time = 0.0;
+                client.last_sim_time = 0.0;
+                client.sim_accumulator = 0.0;
+            }
+            proto::S2C::Countdown { .. } if is_rematch_countdown => {
+                client.local_paddle_y = 12.0;
+                client.local_paddle_initialized = false;
+                client.input_dedup.reset();
+                client.renderer.clear_trail();
+                client.last_frame_time = 0.0;
+                client.last_sim_time = 0.0;
+                client.sim_accumulator = 0.0;
+            }
+            proto::S2C::Countdown { .. } | proto::S2C::GameStart => {
+                client.input_dedup.reset();
                 client.last_frame_time = 0.0;
                 client.last_sim_time = 0.0;
                 client.sim_accumulator = 0.0;
@@ -227,7 +254,8 @@ impl WasmClient {
         network::handle_message(msg, &mut client.game_state)
             .map_err(|e| JsValue::from_str(&format!("Msg error: {}", e)))?;
 
-        // On the first snapshot of a match, snap our own paddle to the server's position.
+        // On the first snapshot of a match or reconnect resume, snap our paddle and
+        // display positions directly to the server's authoritative state.
         if is_game_state && client.local_game.is_none() && !client.local_paddle_initialized {
             let snapshot = client.game_state.get_current_snapshot();
             let pid = client.game_state.get_player_id().unwrap_or(0);
@@ -236,10 +264,27 @@ impl WasmClient {
             } else {
                 snapshot.paddle_right_y
             };
+            client.game_state.snap_display_to_current();
+            client.renderer.clear_trail();
             client.local_paddle_initialized = true;
         }
 
         Ok(())
+    }
+
+    /// Paint the current buffered snapshot onto the canvas without advancing
+    /// timers or interpolation (used during countdown / reconnect resume).
+    #[wasm_bindgen]
+    pub fn draw_snapshot(&mut self) -> Result<(), JsValue> {
+        let client = &mut self.0;
+        client
+            .renderer
+            .draw(
+                &client.game_state,
+                client.local_paddle_y,
+                client.local_game.is_some(),
+            )
+            .map_err(|e| JsValue::from_str(&e))
     }
 
     #[wasm_bindgen]
@@ -256,23 +301,33 @@ impl WasmClient {
     pub fn reset_local_state(&mut self) {
         let client = &mut self.0;
         client.game_state.reset();
+        client.input_dedup.reset();
+        client.renderer.clear_trail();
     }
 
     #[wasm_bindgen]
     pub fn get_input_bytes(&mut self) -> Vec<u8> {
         let client = &mut self.0;
+        if !client.input_dedup.should_send(client.local_paddle_y) {
+            return Vec::new();
+        }
+
+        let pid = client.game_state.get_player_id().unwrap_or(0);
         if client.local_game.is_some() {
-            let pid = client.game_state.get_player_id().unwrap_or(0);
             return network::create_input_message(pid, client.local_paddle_y, 0)
                 .unwrap_or_default();
         }
 
         // Client is authoritative over its own paddle: send the current Y.
-        let pid = client.game_state.get_player_id().unwrap_or(0);
         let seq = client.input_seq;
         client.input_seq = seq.wrapping_add(1);
 
         network::create_input_message(pid, client.local_paddle_y, seq).unwrap_or_default()
+    }
+
+    #[wasm_bindgen]
+    pub fn get_player_id(&self) -> Option<u8> {
+        self.0.game_state.get_player_id()
     }
 
     #[wasm_bindgen]
@@ -322,8 +377,15 @@ impl WasmClient {
         self.0.local_game = Some(LocalGame::new(seed));
         self.0.game_state.reset();
         self.0.game_state.set_player_id(0);
+        self.0.local_paddle_y = 12.0;
+        self.0.input_dedup.reset();
+        self.0.renderer.clear_trail();
         // Reset simulation timing
         self.0.last_sim_time = 0.0;
+        self.0.last_frame_time = 0.0;
+        self.0.fps = 0.0;
+        self.0.fps_frame_count = 0;
+        self.0.fps_last_update = 0.0;
         self.0.sim_accumulator = 0.0;
     }
 
@@ -333,6 +395,8 @@ impl WasmClient {
         self.0.game_state.reset();
         self.0.paddle_dir = 0;
         self.0.local_paddle_y = 12.0;
+        self.0.input_dedup.reset();
+        self.0.renderer.clear_trail();
     }
 
     /// Reset only the simulation clock (not the game). Call when resuming from a
@@ -354,9 +418,14 @@ impl WasmClient {
         // Reset paddle state
         self.0.local_paddle_y = 12.0;
         self.0.local_paddle_initialized = false;
+        self.0.input_dedup.reset();
+        self.0.renderer.clear_trail();
         // Reset timing
         self.0.last_frame_time = 0.0;
         self.0.last_sim_time = 0.0;
+        self.0.fps = 0.0;
+        self.0.fps_frame_count = 0;
+        self.0.fps_last_update = 0.0;
         self.0.sim_accumulator = 0.0;
     }
 

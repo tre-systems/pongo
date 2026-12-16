@@ -2,21 +2,19 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta
-      name="viewport"
-      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
-    />
-    <title>Pong</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Pongo — Real-Time Multiplayer Pong</title>
     <meta
       name="description"
-      content="Play Pongo, a fast real-time multiplayer Pong game with an offline versus-AI mode."
+      content="Play Pongo, a fast real-time multiplayer Pong game built with Rust, WebAssembly, and Cloudflare Durable Objects, featuring an offline versus-AI mode."
     />
     <link rel="canonical" href="https://pongo.tre.systems/" />
-    <!-- Google Fonts -->
+
+    <!-- Fonts: Inter + JetBrains Mono (TRE system typography) -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@700;900&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
 
@@ -24,7 +22,7 @@
 
     <!-- PWA -->
     <link rel="manifest" href="/manifest.webmanifest" />
-    <meta name="theme-color" content="#0f172a" />
+    <meta name="theme-color" content="#0a0d10" />
     <link rel="icon" href="/icons/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -35,181 +33,278 @@
     <script src="sentry.js" defer></script>
   </head>
   <body>
-    <h1 class="game-title">PONGO</h1>
+    <a class="skip-link visually-hidden" href="#mainContainer">Skip to game</a>
 
-    <!-- Pop Out Button (Desktop Only) -->
-    <button id="popOutBtn" class="popout-btn" title="Pop Out Game">
-      <svg
-        width="16"
-        height="16"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2.5"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      >
-        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-        <polyline points="15 3 21 3 21 9"></polyline>
-        <line x1="10" y1="14" x2="21" y2="3"></line>
-      </svg>
-      <span>Pop Out Game</span>
-    </button>
+    <header class="site-header">
+      <div class="header-inner">
+        <div class="brand-lockup">
+          <span class="brand-slash" aria-hidden="true"></span>
+          <h1 class="game-title">PONGO</h1>
+          <span class="header-badge">RUST · WASM · EDGE</span>
+        </div>
 
-    <div id="mainContainer">
-      <!-- Game Area -->
+        <div class="header-actions">
+          <button
+            id="muteBtn"
+            type="button"
+            class="utility-btn"
+            aria-pressed="false"
+            aria-label="Mute sound effects"
+          >
+            <svg
+              class="icon-sound-on"
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+            </svg>
+            <svg
+              class="icon-sound-off"
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <line x1="23" y1="9" x2="17" y2="15"></line>
+              <line x1="17" y1="9" x2="23" y2="15"></line>
+            </svg>
+            <span class="utility-label">Sound</span>
+          </button>
+
+          <button
+            id="popOutBtn"
+            type="button"
+            class="utility-btn popout-btn"
+            aria-label="Pop out game window"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+              <polyline points="15 3 21 3 21 9"></polyline>
+              <line x1="10" y1="14" x2="21" y2="3"></line>
+            </svg>
+            <span class="utility-label">Pop Out</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div
+      id="statusAnnouncement"
+      class="visually-hidden"
+      aria-live="polite"
+      aria-atomic="true"
+    ></div>
+
+    <main id="mainContainer" tabindex="-1">
+      <!-- Game Arena -->
       <div id="gameContainer">
-        <canvas id="canvas" width="640" height="480"></canvas>
+        <canvas id="canvas" width="640" height="480" aria-label="Pongo game court"></canvas>
 
-        <div id="countdown"></div>
-        <div id="reconnectOverlay">
-          <div class="reconnect-spinner"></div>
+        <div id="countdown" aria-hidden="true"></div>
+
+        <div id="reconnectOverlay" role="status" aria-live="polite">
+          <div class="reconnect-spinner" aria-hidden="true"></div>
           <div id="reconnectText">Reconnecting…</div>
         </div>
-        <div id="victoryOverlay">
+
+        <div id="victoryOverlay" role="dialog" aria-modal="true" aria-labelledby="victoryText">
           <div id="victoryText">VICTORY</div>
+          <div id="victoryScore" class="victory-score"></div>
           <div class="victory-buttons">
-            <button id="playAgainBtn">Play Again</button>
-            <button id="quitGameBtn" class="btn-quit-overlay">Quit</button>
+            <button id="playAgainBtn" type="button">Play Again</button>
+            <button id="quitGameBtn" type="button" class="btn-quit-overlay">Quit</button>
           </div>
         </div>
       </div>
 
-      <!-- Side/Control Panel with Touch Controls -->
-      <div id="sidePanel">
-        <!-- Mobile Touch Controls - Left Side -->
+      <!-- HUD, Match Controls & Mobile Touch Controls -->
+      <aside id="sidePanel" aria-label="Match controls and scoreboard">
         <div class="touch-controls left">
-          <button class="touch-btn" data-dir="up" aria-label="Move up">▲</button>
-          <button class="touch-btn" data-dir="down" aria-label="Move down">▼</button>
+          <button type="button" class="touch-btn" data-dir="up" aria-label="Move paddle up">
+            <span aria-hidden="true">▲</span>
+          </button>
+          <button type="button" class="touch-btn" data-dir="down" aria-label="Move paddle down">
+            <span aria-hidden="true">▼</span>
+          </button>
         </div>
 
-        <!-- Single Control Card -->
-        <div class="panel-card">
-          <div id="scoreRow">
-            <div id="scoreContainer">
-              <div id="score">0 : 0</div>
-            </div>
-            <div id="winCondition">First to 5 Wins</div>
+        <section class="panel-card" aria-label="Match panel">
+          <div class="hud-header">
+            <span id="matchStatusPill" class="status-pill" data-tone="ready">Ready</span>
+            <span id="winCondition">First to 5</span>
           </div>
 
-          <div id="metrics">
+          <div id="scoreRow">
+            <div id="scoreContainer">
+              <span id="leftSideLabel" class="side-label side-active">YOU</span>
+              <div id="score" aria-label="Match score">0 : 0</div>
+              <span id="rightSideLabel" class="side-label">AI</span>
+            </div>
+          </div>
+
+          <div id="metrics" aria-label="Performance telemetry">
             <div class="metric-row">
               <span class="metric-label">FPS</span>
               <span class="metric-value" id="fps">--</span>
             </div>
+            <span class="metric-sep" aria-hidden="true">·</span>
             <div class="metric-row">
               <span class="metric-label">PING</span>
               <span class="metric-value" id="ping">--</span>
-              <span style="font-size: 10px; margin-left: 2px">ms</span>
+              <span class="metric-unit">ms</span>
             </div>
           </div>
 
-          <button id="playBtn" disabled>Play Now</button>
+          <div class="action-stack">
+            <button id="playBtn" type="button" disabled>Play Now</button>
 
-          <input type="text" id="matchCode" maxlength="5" />
+            <input type="text" id="matchCode" maxlength="5" hidden aria-hidden="true" />
 
-          <div id="lobbyControls">
-            <button id="createBtn" class="btn-challenge">Challenge a Friend</button>
+            <div id="lobbyControls">
+              <button id="createBtn" type="button" class="btn-challenge">Challenge a Friend</button>
 
-            <div class="join-code-container">
-              <button id="joinCodeToggle" class="join-code-toggle">Join with Code</button>
-              <div id="joinCodeForm" class="join-code-form">
-                <input
-                  type="text"
-                  id="joinCodeInput"
-                  class="join-code-input"
-                  placeholder="XXXXX"
-                  maxlength="5"
-                  autocomplete="off"
-                  autocapitalize="characters"
-                />
-                <button id="joinCodeBtn" class="btn-join" disabled>Join Game</button>
-              </div>
-            </div>
-          </div>
-
-          <button id="pauseBtn" class="btn-pause" style="display: none">Pause</button>
-          <button id="quitBtn" class="btn-quit" style="display: none">Quit Game</button>
-          <!-- Waiting for opponent -->
-          <div id="activeMatchControls" style="display: none">
-            <div class="waiting-state">
-              <!-- Game Code Display with inline buttons -->
-              <div class="game-code-display">
-                <div class="game-code-label">Game Code</div>
-                <div class="game-code-row">
-                  <div id="gameCodeDisplay" class="game-code-value">-----</div>
-                  <button
-                    id="copyCodeBtn"
-                    class="btn-icon"
-                    title="Copy Code"
-                    aria-label="Copy code"
-                  >
-                    <svg
-                      width="20"
-                      height="20"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    >
-                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                    </svg>
-                  </button>
-                  <button
-                    id="shareLinkBtn"
-                    class="btn-icon btn-icon-primary"
-                    title="Share"
-                    aria-label="Share"
-                    style="display: none"
-                  >
-                    <svg
-                      width="20"
-                      height="20"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    >
-                      <circle cx="18" cy="5" r="3"></circle>
-                      <circle cx="6" cy="12" r="3"></circle>
-                      <circle cx="18" cy="19" r="3"></circle>
-                      <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
-                      <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
-                    </svg>
+              <div class="join-code-container">
+                <button
+                  id="joinCodeToggle"
+                  type="button"
+                  class="join-code-toggle"
+                  aria-expanded="false"
+                  aria-controls="joinCodeForm"
+                >
+                  Join with Code
+                </button>
+                <div id="joinCodeForm" class="join-code-form">
+                  <label for="joinCodeInput" class="visually-hidden">5-character match code</label>
+                  <input
+                    type="text"
+                    id="joinCodeInput"
+                    class="join-code-input"
+                    placeholder="XXXXX"
+                    maxlength="5"
+                    autocomplete="off"
+                    autocapitalize="characters"
+                    spellcheck="false"
+                  />
+                  <button id="joinCodeBtn" type="button" class="btn-join" disabled>
+                    Join Game
                   </button>
                 </div>
               </div>
+            </div>
 
-              <input type="text" id="shareLinkInput" readonly style="display: none" />
+            <div class="active-local-actions">
+              <button id="pauseBtn" type="button" class="btn-pause" hidden>Pause</button>
+              <button id="quitBtn" type="button" class="btn-quit" hidden>Quit Game</button>
+            </div>
 
-              <div
-                id="copyFeedback"
-                style="
-                  font-size: 12px;
-                  font-weight: 600;
-                  min-height: 18px;
-                  display: flex;
-                  align-items: center;
-                  justify-content: center;
-                  color: var(--accent);
-                "
-              ></div>
+            <div id="activeMatchControls" hidden>
+              <div class="waiting-state">
+                <div class="game-code-display">
+                  <div class="game-code-label">Match Code</div>
+                  <div class="game-code-row">
+                    <div id="gameCodeDisplay" class="game-code-value">-----</div>
+                    <button
+                      id="copyCodeBtn"
+                      type="button"
+                      class="btn-icon"
+                      title="Copy code"
+                      aria-label="Copy match code"
+                    >
+                      <svg
+                        width="18"
+                        height="18"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                      </svg>
+                    </button>
+                    <button
+                      id="shareLinkBtn"
+                      type="button"
+                      class="btn-icon btn-icon-primary"
+                      title="Share invite link"
+                      aria-label="Share invite link"
+                      hidden
+                    >
+                      <svg
+                        width="18"
+                        height="18"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <circle cx="18" cy="5" r="3"></circle>
+                        <circle cx="6" cy="12" r="3"></circle>
+                        <circle cx="18" cy="19" r="3"></circle>
+                        <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+                        <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
 
-              <button id="leaveBtn" class="btn-leave">Cancel</button>
+                <input type="text" id="shareLinkInput" readonly aria-label="Invite link" hidden />
+
+                <div id="copyFeedback" class="copy-feedback" role="status" aria-live="polite"></div>
+
+                <button id="leaveBtn" type="button" class="btn-leave">Cancel</button>
+              </div>
             </div>
           </div>
 
           <div class="controls-info">
-            CONTROLS<br />
-            W / S or ↑ / ↓ to Move
+            <span class="controls-row"
+              ><kbd>W</kbd> <kbd>S</kbd> or <kbd>↑</kbd> <kbd>↓</kbd> Move</span
+            >
+            <span class="controls-sep" aria-hidden="true">·</span>
+            <span class="controls-row"><kbd>P</kbd> Pause</span>
           </div>
 
-          <div style="margin-top: 10px; display: flex; justify-content: center">
+          <div class="panel-footer">
+            <a
+              class="meta-link"
+              href="https://tre.systems/"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              tre.systems
+            </a>
             <a
               class="kofi-link"
               href="https://ko-fi.com/N4N31DPNUS"
@@ -219,15 +314,19 @@
               <span aria-hidden="true">☕</span> Buy me a coffee
             </a>
           </div>
-        </div>
+        </section>
 
-        <!-- Mobile Touch Controls - Right Side -->
         <div class="touch-controls right">
-          <button class="touch-btn" data-dir="up" aria-label="Move up">▲</button>
-          <button class="touch-btn" data-dir="down" aria-label="Move down">▼</button>
+          <button type="button" class="touch-btn" data-dir="up" aria-label="Move paddle up">
+            <span aria-hidden="true">▲</span>
+          </button>
+          <button type="button" class="touch-btn" data-dir="down" aria-label="Move paddle down">
+            <span aria-hidden="true">▼</span>
+          </button>
         </div>
-      </div>
-    </div>
+      </aside>
+    </main>
+
     <script type="module" src="pwa.js"></script>
     <script type="module" src="script.js"></script>
     <!-- Cloudflare Web Analytics: anonymous visit counts, production origin only. -->

@@ -4,7 +4,7 @@ Operational guidance for Claude Code, Codex, and other repo agents working on Po
 
 ## Project
 
-Pongo is a real-time multiplayer Pong game. The simulation is written in Rust and compiled to WebAssembly, and the _same_ `game_core` crate runs on both the authoritative server (Cloudflare Durable Object) and the offline VS-AI game in the browser. The multiplayer client moves its own paddle locally and interpolates the opponent + ball from server snapshots; it renders with Canvas2D. The server runs one Durable Object per match with a 60Hz tick loop and broadcasts state at 20Hz over a binary WebSocket protocol. It deploys to Cloudflare Workers and is live at <https://pongo.tre.systems>.
+Pongo is a real-time multiplayer Pong game. The simulation is written in Rust and compiled to WebAssembly, and the _same_ `game_core` crate runs on both the authoritative server (Cloudflare Durable Object) and the offline VS-AI game in the browser. The multiplayer client moves its own paddle locally and interpolates the opponent + ball from server snapshots; it renders with Canvas2D. The server runs one Durable Object per match on a 20Hz alarm loop (~50ms) that steps the 60Hz fixed-timestep simulation and broadcasts state at 20Hz over a binary WebSocket protocol. It deploys to Cloudflare Workers and is live at <https://pongo.tre.systems>.
 
 Read before substantial work:
 
@@ -48,7 +48,7 @@ The deployment is anonymous and stores no user data, so the main risk is resourc
 - The server (`server_do`) is authoritative. Never trust the client for anything that affects another player: paddle input is an absolute Y position, clamped to the arena and speed-validated server-side (`game_core/src/systems/input.rs`, `movement.rs`).
 - The wire protocol (`proto`) is binary `postcard`, which is not self-describing. A `C2S`/`S2C` change is a breaking change for clients already connected across a deploy — version it or accept mid-match desync for in-flight sessions.
 - Each match is one Durable Object instance. DO handlers must not panic, and must not hold a `RefCell` borrow across an `.await` (see the alarm handler in `server_do/src/lib.rs`).
-- The client FSM logic lives in Rust (`client_wasm/src/fsm.rs`); its side effects live in JS (`lobby_worker/script.js`). See `docs/STATE_MACHINE.md`.
+- The client FSM logic lives in Rust (`client_wasm/src/fsm.rs`); its side effects live in JS (`lobby_worker/script.js`, `ui.js`, `network.js`). See `docs/STATE_MACHINE.md`.
 
 ## Tests
 

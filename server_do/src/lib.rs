@@ -6,7 +6,7 @@ use std::time::Duration;
 use worker::*;
 
 mod game_state;
-use game_state::{GameState, MatchState, WasmEnv};
+use game_state::{GameState, MatchState, WasmEnv, PLAYING_ALARM_INTERVAL_MS};
 
 #[cfg(test)]
 mod tests;
@@ -129,115 +129,22 @@ impl DurableObject for MatchDO {
         Ok(())
     }
 
-    #[allow(clippy::await_holding_refcell_ref)] // We drop the RefCell borrow before await
     async fn alarm(&self) -> Result<Response> {
-        let mut gs = self.game_state.borrow_mut();
-
-        // Check for idle clients and disconnect them (2 minute timeout)
-        let now_ms = gs.env.now();
-        let now_seconds = now_ms / 1000;
-        let idle_timeout_seconds = 120;
-        let mut clients_to_remove = Vec::new();
-
-        for (player_id, client_info) in gs.clients.iter() {
-            let elapsed = now_seconds.saturating_sub(client_info.last_activity);
-            if elapsed > idle_timeout_seconds {
-                gs.env.log(format!(
-                    "DO: Client {} idle for {}s (now: {}, last: {}), disconnecting",
-                    player_id, elapsed, now_seconds, client_info.last_activity
-                ));
-                clients_to_remove.push(*player_id);
-            }
-        }
-
-        // Remove idle clients
-        for player_id in clients_to_remove {
-            gs.remove_player(player_id);
-        }
-
-        // Check if we still have clients after cleanup
-        let has_clients = !gs.clients.is_empty();
-        if !has_clients {
-            gs.env
-                .log("DO: No clients remaining, stopping alarm loop".to_string());
-            drop(gs);
-            return Response::ok("No clients, stopping alarm loop");
-        }
-
-        // Handle based on current match state
-        let current_state = gs.match_state;
-        let next_alarm_ms = match current_state {
-            MatchState::Waiting => {
-                // Just keep alarm running at low frequency for idle checks
-                500
-            }
-            MatchState::Countdown => {
-                // Tick countdown every second
-                gs.tick_countdown();
-                1000
-            }
-            MatchState::Playing => {
-                // Run game simulation at 60 Hz (whole ms; exact dt is Params::FIXED_DT).
-                let tick_interval_ms = 16;
-
-                let elapsed_ms = now_ms.saturating_sub(gs.last_tick_time);
-                gs.last_tick_time = now_ms;
-
-                // Add to accumulator, capped to avoid large jumps
-                gs.accumulator += elapsed_ms.min(100) as f32;
-
-                let mut steps_run = 0;
-                const MAX_STEPS: u32 = 10;
-
-                while gs.accumulator >= tick_interval_ms as f32 && steps_run < MAX_STEPS {
-                    gs.step();
-                    gs.accumulator -= tick_interval_ms as f32;
-                    steps_run += 1;
-                }
-
-                if steps_run > 1 && gs.tick % 60 == 0 {
-                    gs.env.log(format!(
-                        "DO: Catching up, ran {steps_run} steps in one alarm"
-                    ));
-                }
-
-                // Broadcast state regularly
-                if gs.tick == 1 || gs.tick % 3 == 0 {
-                    gs.broadcast_state();
-                }
-
-                tick_interval_ms
-            }
-            MatchState::Paused => {
-                // Sim is frozen awaiting reconnect; forfeit once the grace window passes.
-                if now_ms >= gs.reconnect_deadline_ms {
-                    let dropped =
-                        gs.clients
-                            .iter()
-                            .find_map(|(&p, info)| if !info.connected { Some(p) } else { None });
-                    if let Some(pid) = dropped {
-                        gs.env
-                            .log("DO: Reconnect grace expired; forfeiting".to_string());
-                        gs.remove_player(pid);
-                    }
-                }
-                500
-            }
-            MatchState::GameOver => {
-                // Low frequency, just for cleanup
-                500
-            }
+        let next_alarm_ms = {
+            let mut gs = self.game_state.borrow_mut();
+            gs.process_alarm()
         };
 
-        drop(gs);
-
-        // Schedule next alarm
-        self.state
-            .storage()
-            .set_alarm(Duration::from_millis(next_alarm_ms))
-            .await?;
-
-        Response::ok("Alarm processed")
+        match next_alarm_ms {
+            Some(delay_ms) => {
+                self.state
+                    .storage()
+                    .set_alarm(Duration::from_millis(delay_ms))
+                    .await?;
+                Response::ok("Alarm processed")
+            }
+            None => Response::ok("No clients, stopping alarm loop"),
+        }
     }
 }
 
@@ -328,7 +235,7 @@ impl MatchDO {
         if let Some(true) = should_start_alarm {
             self.state
                 .storage()
-                .set_alarm(Duration::from_millis(16)) // 60 Hz
+                .set_alarm(Duration::from_millis(PLAYING_ALARM_INTERVAL_MS))
                 .await?;
         }
 

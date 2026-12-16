@@ -1,24 +1,56 @@
 // Sound effects using the Web Audio API.
 const AudioContext = window.AudioContext || window.webkitAudioContext;
+const MUTE_STORAGE_KEY = "pongo_muted";
+
 let audioCtx = null;
+let muted = readStoredMute();
+
+function readStoredMute() {
+  try {
+    return window.localStorage.getItem(MUTE_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function isMuted() {
+  return muted;
+}
+
+export function setMuted(nextMuted) {
+  muted = Boolean(nextMuted);
+  try {
+    window.localStorage.setItem(MUTE_STORAGE_KEY, String(muted));
+  } catch {
+    // Ignore storage failures in restricted contexts.
+  }
+  return muted;
+}
+
+export function toggleMuted() {
+  return setMuted(!muted);
+}
 
 export function initAudio() {
+  if (!AudioContext) return;
   if (!audioCtx) {
     audioCtx = new AudioContext();
+  }
+  if (audioCtx.state === "suspended") {
+    void audioCtx.resume().catch(() => {});
   }
 }
 
 export function playSound(type) {
-  if (!audioCtx) return;
+  if (muted || !audioCtx) return;
 
-  const playTone = (freq, type, duration, vol = 0.1, volEnd = 0.01) => {
+  const playTone = (freq, waveType, duration, vol = 0.09, volEnd = 0.008) => {
     const osc = audioCtx.createOscillator();
     const gain = audioCtx.createGain();
     osc.connect(gain);
     gain.connect(audioCtx.destination);
 
     if (Array.isArray(freq)) {
-      // Arpeggio / sequence
       freq.forEach((f, i) => {
         osc.frequency.setValueAtTime(f, audioCtx.currentTime + i * 0.15);
       });
@@ -26,7 +58,7 @@ export function playSound(type) {
       osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
     }
 
-    osc.type = type;
+    osc.type = waveType;
     gain.gain.setValueAtTime(vol, audioCtx.currentTime);
     gain.gain.exponentialRampToValueAtTime(volEnd, audioCtx.currentTime + duration);
 
@@ -36,12 +68,12 @@ export function playSound(type) {
 
   switch (type) {
     case "paddle":
-      playTone(440, "sine", 0.1);
+      playTone(440, "sine", 0.09);
       break;
     case "wall":
-      playTone(220, "sine", 0.08);
+      playTone(220, "sine", 0.07);
       break;
-    case "score":
+    case "score": {
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
       osc.connect(gain);
@@ -49,23 +81,24 @@ export function playSound(type) {
       osc.frequency.setValueAtTime(400, audioCtx.currentTime);
       osc.frequency.exponentialRampToValueAtTime(800, audioCtx.currentTime + 0.2);
       osc.type = "triangle";
-      gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+      gain.gain.setValueAtTime(0.09, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.008, audioCtx.currentTime + 0.28);
       osc.start();
-      osc.stop(audioCtx.currentTime + 0.3);
+      osc.stop(audioCtx.currentTime + 0.28);
       break;
+    }
     case "victory":
-      [0, 0.15, 0.3].forEach((delay, i) => {
-        const o = audioCtx.createOscillator();
-        const g = audioCtx.createGain();
-        o.connect(g);
-        g.connect(audioCtx.destination);
-        o.frequency.setValueAtTime([523, 659, 784][i], audioCtx.currentTime + delay);
-        o.type = "triangle";
-        g.gain.setValueAtTime(0.1, audioCtx.currentTime + delay);
-        g.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + delay + 0.3);
-        o.start(audioCtx.currentTime + delay);
-        o.stop(audioCtx.currentTime + delay + 0.3);
+      [0, 0.14, 0.28].forEach((delay, i) => {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.frequency.setValueAtTime([523, 659, 784][i], audioCtx.currentTime + delay);
+        osc.type = "triangle";
+        gain.gain.setValueAtTime(0.09, audioCtx.currentTime + delay);
+        gain.gain.exponentialRampToValueAtTime(0.008, audioCtx.currentTime + delay + 0.28);
+        osc.start(audioCtx.currentTime + delay);
+        osc.stop(audioCtx.currentTime + delay + 0.28);
       });
       break;
   }

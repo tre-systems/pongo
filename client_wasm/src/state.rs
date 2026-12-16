@@ -145,6 +145,16 @@ impl GameState {
         self.time_since_update = 0.0;
     }
 
+    /// Snap interpolated display coordinates directly to `current` without easing.
+    /// Used when snapping to an authoritative resume snapshot after reconnect.
+    pub fn snap_display_to_current(&mut self) {
+        self.ball_display_x = self.current.ball_x;
+        self.ball_display_y = self.current.ball_y;
+        self.paddle_left_display_y = self.current.paddle_left_y;
+        self.paddle_right_display_y = self.current.paddle_right_y;
+        self.time_since_update = 0.0;
+    }
+
     pub fn set_scores(&mut self, left: u8, right: u8) {
         self.score_left = left;
         self.score_right = right;

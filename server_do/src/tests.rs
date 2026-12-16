@@ -1,11 +1,14 @@
-use crate::game_state::{Environment, GameClient, GameState, MatchState};
-use game_core::PlayerId;
+use crate::game_state::{
+    Environment, GameClient, GameState, MatchState, COUNTDOWN_ALARM_INTERVAL_MS,
+    IDLE_CHECK_ALARM_INTERVAL_MS, IDLE_TIMEOUT_SECS, PLAYING_ALARM_INTERVAL_MS, RECONNECT_GRACE_MS,
+};
+use game_core::{PlayerId, Simulation};
 use proto::S2C;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use worker::*;
 
-// A throwaway client sink for tests that don't inspect what was sent. Tests that
-// need to assert on the sent bytes use SharedMock (see test_broadcast_state).
+// A throwaway client sink for tests that don't inspect what was sent.
 struct MockGameClient;
 
 impl MockGameClient {
@@ -20,22 +23,70 @@ impl GameClient for MockGameClient {
     }
 }
 
+/// Captures raw wire bytes sent to a player so tests can decode and assert
+/// exact protocol payloads.
+struct RecordingClient {
+    msgs: Rc<RefCell<Vec<Vec<u8>>>>,
+}
+
+impl RecordingClient {
+    fn new() -> (Self, Rc<RefCell<Vec<Vec<u8>>>>) {
+        let msgs = Rc::new(RefCell::new(Vec::new()));
+        (Self { msgs: msgs.clone() }, msgs)
+    }
+
+    fn decode_all(msgs: &Rc<RefCell<Vec<Vec<u8>>>>) -> Vec<S2C> {
+        msgs.borrow()
+            .iter()
+            .map(|b| S2C::from_bytes(b).expect("server must emit valid S2C bytes"))
+            .collect()
+    }
+}
+
+impl GameClient for RecordingClient {
+    fn send_bytes(&self, bytes: &[u8]) -> Result<()> {
+        self.msgs.borrow_mut().push(bytes.to_vec());
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct MockClock(Rc<Cell<u64>>);
+
+impl MockClock {
+    fn new(start_ms: u64) -> Self {
+        Self(Rc::new(Cell::new(start_ms)))
+    }
+
+    fn advance(&self, delta_ms: u64) {
+        self.0.set(self.0.get() + delta_ms);
+    }
+}
+
 struct MockEnv {
-    time_ms: u64,
+    time_ms: Rc<Cell<u64>>,
 }
 
 impl MockEnv {
     fn new() -> Self {
-        Self { time_ms: 1000 }
+        Self {
+            time_ms: Rc::new(Cell::new(1000)),
+        }
+    }
+
+    fn with_clock(clock: &MockClock) -> Self {
+        Self {
+            time_ms: clock.0.clone(),
+        }
     }
 }
 
 impl Environment for MockEnv {
     fn now(&self) -> u64 {
-        self.time_ms
+        self.time_ms.get()
     }
     fn log(&self, _msg: String) {
-        // No-op for tests or println!(_msg)
+        // No-op for tests
     }
 }
 
@@ -169,37 +220,14 @@ fn test_disconnect_while_waiting_removes_immediately() {
 #[test]
 fn test_broadcast_state() {
     let mut gs = GameState::new(Box::new(MockEnv::new()));
+    let (client, messages) = RecordingClient::new();
 
-    let messages = std::rc::Rc::new(RefCell::new(Vec::new()));
-
-    struct SharedMock {
-        msgs: std::rc::Rc<RefCell<Vec<Vec<u8>>>>,
-    }
-
-    impl GameClient for SharedMock {
-        fn send_bytes(&self, bytes: &[u8]) -> Result<()> {
-            self.msgs.borrow_mut().push(bytes.to_vec());
-            Ok(())
-        }
-    }
-
-    let client = Box::new(SharedMock {
-        msgs: messages.clone(),
-    });
-
-    gs.add_player(client);
-
+    gs.add_player(Box::new(client));
     gs.broadcast_state();
 
     assert_eq!(messages.borrow().len(), 1);
-
-    // Verify it's a GameState message
-    let bytes = &messages.borrow()[0];
-    let msg = S2C::from_bytes(bytes).unwrap();
-    match msg {
-        S2C::GameState { .. } => (),
-        _ => panic!("Expected GameState message"),
-    }
+    let decoded = RecordingClient::decode_all(&messages);
+    assert!(matches!(decoded[0], S2C::GameState(_)));
 }
 
 #[test]
@@ -274,4 +302,179 @@ fn test_countdown_progression_starts_game() {
     // ...then the next tick starts the game.
     gs.tick_countdown();
     assert_eq!(gs.match_state, MatchState::Playing);
+}
+
+#[test]
+fn test_alarm_grace_expiry_forfeits_via_clock() {
+    let clock = MockClock::new(10_000);
+    let mut gs = GameState::new(Box::new(MockEnv::with_clock(&clock)));
+    let (c0, m0) = RecordingClient::new();
+    let (c1, m1) = RecordingClient::new();
+
+    gs.add_player(Box::new(c0));
+    gs.add_player(Box::new(c1));
+    gs.match_state = MatchState::Playing;
+    m0.borrow_mut().clear();
+    m1.borrow_mut().clear();
+
+    gs.handle_disconnect(0);
+    assert_eq!(gs.match_state, MatchState::Paused);
+    assert_eq!(
+        RecordingClient::decode_all(&m1),
+        vec![S2C::OpponentReconnecting]
+    );
+    m1.borrow_mut().clear();
+
+    // Just before deadline: match stays Paused and no GameOver is sent.
+    clock.advance(RECONNECT_GRACE_MS - 1);
+    assert_eq!(gs.process_alarm(), Some(IDLE_CHECK_ALARM_INTERVAL_MS));
+    assert_eq!(gs.match_state, MatchState::Paused);
+    assert!(m1.borrow().is_empty());
+
+    // Passing the deadline forfeits player 0 and awards the win to player 1.
+    clock.advance(1);
+    assert_eq!(gs.process_alarm(), Some(IDLE_CHECK_ALARM_INTERVAL_MS));
+    assert_eq!(gs.match_state, MatchState::GameOver);
+    assert_eq!(gs.clients.len(), 1);
+    assert_eq!(
+        RecordingClient::decode_all(&m1),
+        vec![S2C::GameOver { winner: 1 }]
+    );
+}
+
+#[test]
+fn test_alarm_idle_timeout_reaps_inactive_clients() {
+    let clock = MockClock::new(5_000);
+    let mut gs = GameState::new(Box::new(MockEnv::with_clock(&clock)));
+    let (c0, _m0) = RecordingClient::new();
+    let (c1, m1) = RecordingClient::new();
+
+    gs.add_player(Box::new(c0));
+    gs.add_player(Box::new(c1));
+    gs.match_state = MatchState::Playing;
+    m1.borrow_mut().clear();
+
+    // At exactly IDLE_TIMEOUT_SECS elapsed, players are still within the limit.
+    clock.advance(IDLE_TIMEOUT_SECS * 1000);
+    gs.handle_input(1, 14.0); // player 1 is active; player 0 stays idle
+    assert_eq!(gs.process_alarm(), Some(PLAYING_ALARM_INTERVAL_MS));
+    assert_eq!(gs.clients.len(), 2);
+    assert!(matches!(
+        RecordingClient::decode_all(&m1).as_slice(),
+        [S2C::GameState(_)]
+    ));
+    m1.borrow_mut().clear();
+
+    // One second later (> IDLE_TIMEOUT_SECS since player 0's activity), player 0 is reaped.
+    clock.advance(2_000);
+    assert_eq!(gs.process_alarm(), Some(IDLE_CHECK_ALARM_INTERVAL_MS));
+    assert_eq!(gs.clients.len(), 1);
+    assert!(gs.clients.contains_key(&1));
+    assert_eq!(gs.match_state, MatchState::GameOver);
+    assert_eq!(
+        RecordingClient::decode_all(&m1),
+        vec![S2C::GameOver { winner: 1 }]
+    );
+
+    // Once player 1 also goes idle past timeout, the alarm loop stops cleanly.
+    clock.advance((IDLE_TIMEOUT_SECS + 1) * 1000);
+    assert_eq!(gs.process_alarm(), None);
+    assert!(gs.clients.is_empty());
+}
+
+#[test]
+fn test_alarm_playing_batches_three_fixed_steps_per_50ms_bit_identical() {
+    let clock = MockClock::new(1_000);
+    let mut gs = GameState::new(Box::new(MockEnv::with_clock(&clock)));
+    let (c0, m0) = RecordingClient::new();
+    let (c1, m1) = RecordingClient::new();
+
+    gs.add_player(Box::new(c0));
+    gs.add_player(Box::new(c1));
+
+    // Drive the full countdown through process_alarm() and verify broadcast bytes.
+    assert_eq!(gs.process_alarm(), Some(COUNTDOWN_ALARM_INTERVAL_MS));
+    clock.advance(1_000);
+    assert_eq!(gs.process_alarm(), Some(COUNTDOWN_ALARM_INTERVAL_MS));
+    clock.advance(1_000);
+    assert_eq!(gs.process_alarm(), Some(COUNTDOWN_ALARM_INTERVAL_MS));
+    clock.advance(1_000);
+    assert_eq!(gs.process_alarm(), Some(PLAYING_ALARM_INTERVAL_MS));
+    assert_eq!(gs.match_state, MatchState::Playing);
+
+    assert_eq!(
+        RecordingClient::decode_all(&m0),
+        vec![
+            S2C::MatchFound,
+            S2C::Countdown { seconds: 3 },
+            S2C::Countdown { seconds: 2 },
+            S2C::Countdown { seconds: 1 },
+            S2C::GameStart,
+        ]
+    );
+    assert_eq!(
+        RecordingClient::decode_all(&m0),
+        RecordingClient::decode_all(&m1)
+    );
+    m0.borrow_mut().clear();
+
+    // Advance by one 20 Hz alarm interval (50 ms): runs 3 FIXED_DT steps and emits 1 snapshot.
+    clock.advance(PLAYING_ALARM_INTERVAL_MS);
+    assert_eq!(gs.process_alarm(), Some(PLAYING_ALARM_INTERVAL_MS));
+    assert_eq!(gs.tick, 3);
+
+    let sent = RecordingClient::decode_all(&m0);
+    assert_eq!(sent.len(), 1);
+    let snap = match &sent[0] {
+        S2C::GameState(s) => s.clone(),
+        other => panic!("expected GameState, got {other:?}"),
+    };
+
+    // Compare against a standalone game_core::Simulation stepped 3 single ticks.
+    let mut ref_sim = Simulation::new(12345);
+    let initial = ref_sim.config.ball_speed_initial;
+    ref_sim.ball.vel = glam::Vec2::new(initial, 0.0);
+    let center_y = ref_sim.config.paddle_spawn_y();
+    ref_sim.add_paddle(PlayerId(0), center_y);
+    ref_sim.add_paddle(PlayerId(1), center_y);
+    for _ in 0..3 {
+        ref_sim.step();
+    }
+
+    assert_eq!(snap.ball_x.to_bits(), ref_sim.ball.pos.x.to_bits());
+    assert_eq!(snap.ball_y.to_bits(), ref_sim.ball.pos.y.to_bits());
+    assert_eq!(snap.ball_vx.to_bits(), ref_sim.ball.vel.x.to_bits());
+    assert_eq!(snap.ball_vy.to_bits(), ref_sim.ball.vel.y.to_bits());
+}
+
+#[test]
+fn test_lifecycle_reconnect_and_countdown_disconnect_broadcasts() {
+    let clock = MockClock::new(1_000);
+    let mut gs = GameState::new(Box::new(MockEnv::with_clock(&clock)));
+    let (c0, m0) = RecordingClient::new();
+    let (c1, m1) = RecordingClient::new();
+
+    gs.add_player(Box::new(c0));
+    gs.add_player(Box::new(c1));
+    gs.match_state = MatchState::Playing;
+    m0.borrow_mut().clear();
+    m1.borrow_mut().clear();
+
+    gs.handle_disconnect(0);
+    let (c0_rejoin, _m0_rejoin) = RecordingClient::new();
+    assert_eq!(gs.reconnect_player(Box::new(c0_rejoin)), Some(0));
+    assert_eq!(gs.match_state, MatchState::Countdown);
+    assert_eq!(
+        RecordingClient::decode_all(&m1),
+        vec![S2C::OpponentReconnecting, S2C::OpponentReconnected]
+    );
+    m1.borrow_mut().clear();
+
+    // If a player disconnects during Waiting/Countdown via remove_player, the other receives OpponentDisconnected.
+    gs.remove_player(0);
+    assert_eq!(gs.match_state, MatchState::Waiting);
+    assert_eq!(
+        RecordingClient::decode_all(&m1),
+        vec![S2C::OpponentDisconnected]
+    );
 }

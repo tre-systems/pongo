@@ -1,5 +1,17 @@
 use game_core::{Ball, Config, Paddle, Params, PlayerId, Simulation};
 
+/// Output of a single [`LocalGame::step`] tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalStepResult {
+    pub winner: Option<u8>,
+    pub ball_pos: glam::Vec2,
+    pub ball_vel: glam::Vec2,
+    pub paddle_left_y: f32,
+    pub paddle_right_y: f32,
+    pub score_left: u8,
+    pub score_right: u8,
+}
+
 /// An offline VS-AI game. Wraps one [`Simulation`] and drives the right paddle
 /// with a simple AI; the left paddle follows the local player's input.
 pub struct LocalGame {
@@ -23,17 +35,7 @@ impl LocalGame {
         Self { sim }
     }
 
-    pub fn step(
-        &mut self,
-        my_paddle_y: f32,
-    ) -> (
-        Option<u8>,
-        Option<(glam::Vec2, glam::Vec2)>,
-        f32,
-        f32,
-        u8,
-        u8,
-    ) {
+    pub fn step(&mut self, my_paddle_y: f32) -> LocalStepResult {
         // AI controls the right paddle (player 1).
         let ai_dir = calculate_ai_input(&self.sim.ball, &self.sim.paddles, &self.sim.config);
         let ai_y = self.sim.paddle(PlayerId(1)).map(|p| p.y).unwrap_or(12.0);
@@ -52,18 +54,18 @@ impl LocalGame {
             .score
             .has_winner(self.sim.config.win_score)
             .map(|p| p.0);
-        let ball_data = Some((self.sim.ball.pos, self.sim.ball.vel));
         let paddle_left_y = self.sim.paddle(PlayerId(0)).map(|p| p.y).unwrap_or(12.0);
         let paddle_right_y = self.sim.paddle(PlayerId(1)).map(|p| p.y).unwrap_or(12.0);
 
-        (
+        LocalStepResult {
             winner,
-            ball_data,
+            ball_pos: self.sim.ball.pos,
+            ball_vel: self.sim.ball.vel,
             paddle_left_y,
             paddle_right_y,
-            self.sim.score.left,
-            self.sim.score.right,
-        )
+            score_left: self.sim.score.left,
+            score_right: self.sim.score.right,
+        }
     }
 }
 
