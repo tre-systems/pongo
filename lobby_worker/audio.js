@@ -41,64 +41,50 @@ export function initAudio() {
   }
 }
 
+function scheduleTone({
+  freq,
+  endFreq = null,
+  rampDuration = null,
+  wave = "triangle",
+  startOffset = 0,
+  duration,
+  vol = 0.09,
+  volEnd = 0.008,
+}) {
+  const start = audioCtx.currentTime + startOffset;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+
+  osc.type = wave;
+  osc.frequency.setValueAtTime(freq, start);
+  if (endFreq !== null) {
+    osc.frequency.exponentialRampToValueAtTime(endFreq, start + (rampDuration ?? duration));
+  }
+
+  gain.gain.setValueAtTime(vol, start);
+  gain.gain.exponentialRampToValueAtTime(volEnd, start + duration);
+  osc.start(start);
+  osc.stop(start + duration);
+}
+
 export function playSound(type) {
   if (muted || !audioCtx) return;
 
-  const playTone = (freq, waveType, duration, vol = 0.09, volEnd = 0.008) => {
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-
-    if (Array.isArray(freq)) {
-      freq.forEach((f, i) => {
-        osc.frequency.setValueAtTime(f, audioCtx.currentTime + i * 0.15);
-      });
-    } else {
-      osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
-    }
-
-    osc.type = waveType;
-    gain.gain.setValueAtTime(vol, audioCtx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(volEnd, audioCtx.currentTime + duration);
-
-    osc.start();
-    osc.stop(audioCtx.currentTime + duration);
-  };
-
   switch (type) {
     case "paddle":
-      playTone(520, "triangle", 0.075, 0.07, 0.006);
+      scheduleTone({ freq: 520, duration: 0.075, vol: 0.07, volEnd: 0.006 });
       break;
     case "wall":
-      playTone(260, "sine", 0.06, 0.06, 0.006);
+      scheduleTone({ freq: 260, wave: "sine", duration: 0.06, vol: 0.06, volEnd: 0.006 });
       break;
-    case "score": {
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.frequency.setValueAtTime(400, audioCtx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(800, audioCtx.currentTime + 0.2);
-      osc.type = "triangle";
-      gain.gain.setValueAtTime(0.09, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.008, audioCtx.currentTime + 0.28);
-      osc.start();
-      osc.stop(audioCtx.currentTime + 0.28);
+    case "score":
+      scheduleTone({ freq: 400, endFreq: 800, rampDuration: 0.2, duration: 0.28 });
       break;
-    }
     case "victory":
-      [0, 0.14, 0.28].forEach((delay, i) => {
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-        osc.frequency.setValueAtTime([523, 659, 784][i], audioCtx.currentTime + delay);
-        osc.type = "triangle";
-        gain.gain.setValueAtTime(0.09, audioCtx.currentTime + delay);
-        gain.gain.exponentialRampToValueAtTime(0.008, audioCtx.currentTime + delay + 0.28);
-        osc.start(audioCtx.currentTime + delay);
-        osc.stop(audioCtx.currentTime + delay + 0.28);
+      [523, 659, 784].forEach((freq, i) => {
+        scheduleTone({ freq, startOffset: i * 0.14, duration: 0.28 });
       });
       break;
   }

@@ -21,15 +21,16 @@ async fn handle_index(_req: Request, _ctx: RouteContext<()>) -> Result<Response>
     Response::from_html(html)
 }
 
+fn match_stub(env: &Env, code: &str) -> Result<Stub> {
+    env.durable_object("MATCH")?.id_from_name(code)?.get_stub()
+}
+
 async fn handle_create(_req: Request, ctx: RouteContext<()>) -> Result<Response> {
     let code = generate_match_code();
 
-    // The DO is created lazily on first stub use; resolving the stub here verifies
-    // the MATCH binding before handing the code to the client. Use id_from_name +
-    // get_stub (the long-standing API), not get_by_name, whose getByName runtime
-    // call postdates this worker's compatibility_date.
-    let match_do = ctx.env.durable_object("MATCH")?;
-    let _stub = match_do.id_from_name(&code)?.get_stub()?;
+    // Resolving the stub verifies the MATCH binding before handing the code out;
+    // the Durable Object instance itself wakes lazily on first fetch.
+    let _stub = match_stub(&ctx.env, &code)?;
 
     Response::from_json(&serde_json::json!({
         "code": code
@@ -43,14 +44,8 @@ async fn handle_join(_req: Request, ctx: RouteContext<()>) -> Result<Response> {
         return Response::error("Invalid match code", 400);
     }
 
-    // Get the MATCH Durable Object namespace
-    let match_do = ctx.env.durable_object("MATCH")?;
+    let _stub = match_stub(&ctx.env, code)?;
 
-    // Get DO stub by name. id_from_name + get_stub, not get_by_name/getByName —
-    // see handle_create for why getByName is unavailable in production.
-    let _stub = match_do.id_from_name(code)?.get_stub()?;
-
-    // Return response with WebSocket URL
     Response::ok(format!(
         "Match {code} found. Connect via WebSocket at /ws/{code}"
     ))
@@ -63,12 +58,7 @@ async fn handle_websocket(req: Request, ctx: RouteContext<()>) -> Result<Respons
         return Response::error("Invalid match code", 400);
     }
 
-    // id_from_name + get_stub, not get_by_name/getByName — see handle_create.
-    let stub = ctx
-        .env
-        .durable_object("MATCH")?
-        .id_from_name(code)?
-        .get_stub()?;
+    let stub = match_stub(&ctx.env, code)?;
 
     // Ensure request method is GET (required for WebSocket upgrade)
     if req.method() != Method::Get {

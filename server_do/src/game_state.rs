@@ -184,13 +184,16 @@ impl GameState {
         }
     }
 
+    fn find_disconnected_player(&self) -> Option<u8> {
+        self.clients
+            .iter()
+            .find_map(|(&pid, info)| (!info.connected).then_some(pid))
+    }
+
     /// Re-attach a returning player to their held-open slot and resume the match.
     /// Returns the reconnected player id, or None if there is no slot to resume.
     pub fn reconnect_player(&mut self, client: Box<dyn GameClient>) -> Option<u8> {
-        let pid = self
-            .clients
-            .iter()
-            .find_map(|(&p, info)| if !info.connected { Some(p) } else { None })?;
+        let pid = self.find_disconnected_player()?;
         let now = self.env.now() / 1000;
         if let Some(client_info) = self.clients.get_mut(&pid) {
             client_info.client = client;
@@ -244,12 +247,7 @@ impl GameState {
                     self.match_state = MatchState::Waiting;
                 }
             }
-            MatchState::Waiting => {
-                // Just update state
-                if self.clients.is_empty() {
-                    self.match_state = MatchState::Waiting;
-                }
-            }
+            MatchState::Waiting => {}
         }
     }
 
@@ -389,11 +387,7 @@ impl GameState {
             MatchState::Paused => {
                 // Sim is frozen awaiting reconnect; forfeit once the grace window passes.
                 if now_ms >= self.reconnect_deadline_ms {
-                    let dropped =
-                        self.clients
-                            .iter()
-                            .find_map(|(&p, info)| if !info.connected { Some(p) } else { None });
-                    if let Some(pid) = dropped {
+                    if let Some(pid) = self.find_disconnected_player() {
                         self.env
                             .log("DO: Reconnect grace expired; forfeiting".to_string());
                         self.remove_player(pid);
@@ -474,21 +468,10 @@ impl GameState {
         if self.clients.is_empty() {
             return;
         }
-
-        let state_msg = self.generate_state_message();
-        if let Ok(bytes) = state_msg.to_bytes() {
-            for client_info in self.clients.values() {
-                let _ = client_info.client.send_bytes(&bytes);
-            }
-        }
+        self.broadcast_to_all(&self.generate_state_message());
     }
 
     pub fn broadcast_game_over(&self, winner: u8) {
-        let msg = S2C::GameOver { winner };
-        if let Ok(bytes) = msg.to_bytes() {
-            for client_info in self.clients.values() {
-                let _ = client_info.client.send_bytes(&bytes);
-            }
-        }
+        self.broadcast_to_all(&S2C::GameOver { winner });
     }
 }

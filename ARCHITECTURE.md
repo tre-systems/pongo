@@ -44,7 +44,7 @@ Pongo is small, but it leans on a consistent set of patterns. Knowing these expl
 
 ### Server (Durable Object)
 
-- **Ports & adapters for testability.** The DO logic depends on two traits — `GameClient` (a sendable socket) and `Environment` (time + logging) — not on concrete Workers types, so [`game_state.rs`](server_do/src/game_state.rs) is unit-tested natively with `MockGameClient`/`MockEnv` ([`tests.rs`](server_do/src/tests.rs)). Keep new server logic in `GameState` (testable), not in the thin `#[durable_object]` shell.
+- **Ports & adapters for testability.** The DO logic depends on two traits — `GameClient` (a sendable socket) and `Environment` (time + logging) — not on concrete Workers types, so [`game_state.rs`](server_do/src/game_state.rs) is unit-tested natively with `MockGameClient`/`RecordingClient` and `MockEnv`/`MockClock` ([`tests.rs`](server_do/src/tests.rs)). Keep new server logic in `GameState` (testable), not in the thin `#[durable_object]` shell.
 - **Interior mutability, borrow dropped before await.** The DO holds `RefCell<GameState>`; handlers must `drop` the borrow before any `.await` (see the alarm loop in [`lib.rs`](server_do/src/lib.rs)).
 - **Identify sockets by attachment.** Each socket is tagged with its player id via `serialize_attachment`; the close/ping handlers recover it with `deserialize_attachment`. Never guess the player from map order.
 - **Fire-and-forget broadcast.** Sends to clients ignore per-socket errors (`let _ = …send`); a dead socket is reaped by the close handler, not by send failures.
@@ -73,17 +73,17 @@ _Source: [`docs/diagrams/netcode-loop.dot`](docs/diagrams/netcode-loop.dot)._
 
 ### Input Handling
 
-1. Browser captures key press in [`on_key_down`](client_wasm/src/lib.rs).
-2. Client updates local paddle immediately.
-3. Client sends `C2S::Input` to server.
+1. Browser captures keyboard, touch-button, or direct court touch-drag input ([`input.js`](lobby_worker/input.js)) and forwards it to `WasmClient`.
+2. Client updates its local paddle immediately (clamped to arena bounds at `Params::PADDLE_SPEED`).
+3. Client sends `C2S::Input` when the paddle's Y position changes (`InputDeduplicator` suppresses stationary duplicates).
 4. Server validates input (enforcing speed limits) and updates the paddle's target.
-5. Server includes new paddle position in next broadcast.
+5. Server includes the updated paddle position in the next 20Hz snapshot broadcast.
 
 ### Rendering Frame
 
-1. `requestAnimationFrame` calls [`render`](client_wasm/src/lib.rs).
-2. In a local game, the simulation steps; in a match, remote entities are interpolated toward the latest snapshot.
-3. [`Renderer::draw`](client_wasm/src/canvas2d.rs) paints the arena, paddles, and ball onto the canvas.
+1. `requestAnimationFrame` calls [`render`](client_wasm/src/lib.rs); `ResizeObserver` keeps the canvas backing store sized to `devicePixelRatio`.
+2. In a local game, the simulation steps; in a match, remote entities are interpolated toward the latest snapshot and collision cues are queued for Web Audio (`take_sound_events`).
+3. [`Renderer::draw`](client_wasm/src/canvas2d.rs) paints the arena, paddles, ball trail, and ball onto the canvas.
 
 ---
 

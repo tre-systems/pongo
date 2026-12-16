@@ -4,7 +4,6 @@ const MAX_RECONNECT_ATTEMPTS = 10;
 const RECONNECT_INTERVAL_MS = 1500;
 const PING_INTERVAL_MS = 2000;
 const INPUT_SEND_INTERVAL_MS = 33;
-const EVENT_POLL_INTERVAL_MS = 100;
 
 export function wsUrlFor(code) {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -30,7 +29,6 @@ export function createMatchTransport({
   let reconnectTimerId = null;
   let pingIntervalId = null;
   let inputIntervalId = null;
-  let eventPollingId = null;
 
   function isOpen() {
     return Boolean(ws && ws.readyState === WebSocket.OPEN);
@@ -79,6 +77,23 @@ export function createMatchTransport({
     }
   }
 
+  function handleWsClose(code) {
+    if (intentionalClose) {
+      intentionalClose = false;
+      return;
+    }
+    const state = getState();
+    if (state === GameState.RECONNECTING) {
+      scheduleReconnect(code);
+    } else if (state === GameState.PLAYING_MULTI || state === GameState.COUNTDOWN_MULTI) {
+      onConnectionLost();
+    } else if (state === GameState.WAITING || state === GameState.GAME_OVER_MULTI) {
+      onDisconnected();
+    } else if (state === GameState.CONNECTING) {
+      onConnectionFailed();
+    }
+  }
+
   function connect(code) {
     close();
     const client = getClient();
@@ -109,20 +124,7 @@ export function createMatchTransport({
         }
       };
 
-      ws.onclose = () => {
-        if (intentionalClose) {
-          intentionalClose = false;
-          return;
-        }
-        const state = getState();
-        if (state === GameState.PLAYING_MULTI || state === GameState.COUNTDOWN_MULTI) {
-          onConnectionLost();
-        } else if (state === GameState.WAITING || state === GameState.GAME_OVER_MULTI) {
-          onDisconnected();
-        } else if (state === GameState.CONNECTING) {
-          onConnectionFailed();
-        }
-      };
+      ws.onclose = () => handleWsClose(code);
     } catch {
       onConnectionFailed();
     }
@@ -163,26 +165,6 @@ export function createMatchTransport({
     if (inputIntervalId) {
       clearInterval(inputIntervalId);
       inputIntervalId = null;
-    }
-  }
-
-  function startEventPolling() {
-    stopEventPolling();
-    eventPollingId = setInterval(() => {
-      const client = getClient();
-      if (client && isOpen()) {
-        const matchEvent = client.get_match_event();
-        if (matchEvent) {
-          onMatchEvent(matchEvent);
-        }
-      }
-    }, EVENT_POLL_INTERVAL_MS);
-  }
-
-  function stopEventPolling() {
-    if (eventPollingId) {
-      clearInterval(eventPollingId);
-      eventPollingId = null;
     }
   }
 
@@ -228,16 +210,7 @@ export function createMatchTransport({
     };
 
     sock.onerror = () => {};
-
-    sock.onclose = () => {
-      if (intentionalClose) {
-        intentionalClose = false;
-        return;
-      }
-      if (getState() === GameState.RECONNECTING) {
-        scheduleReconnect(code);
-      }
-    };
+    sock.onclose = () => handleWsClose(code);
   }
 
   function scheduleReconnect(code) {
@@ -259,8 +232,6 @@ export function createMatchTransport({
     sendRestart,
     startPingAndInputTimers,
     stopNetworkTimers,
-    startEventPolling,
-    stopEventPolling,
     startReconnect,
     stopReconnect,
   };

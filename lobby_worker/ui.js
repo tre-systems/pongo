@@ -1,14 +1,11 @@
 // DOM and UI controller — renders FSM state, scoreboard, telemetry, and
 // lobby/invite controls without holding FSM transition rules or socket logic.
 import { isMuted, playSound, toggleMuted } from "./audio.js";
+import { isTextInputFocused } from "./input.js";
 
 let lastScore = [0, 0];
 let scoreFlashTimer = null;
 let copyFeedbackTimer = null;
-
-export function getLastScore() {
-  return lastScore;
-}
 
 export function syncScoreDisplay(left, right, { silent = false } = {}) {
   const el = document.getElementById("score");
@@ -76,18 +73,22 @@ export function announceStatus(message) {
 }
 
 export function setInviteDetails({ code, shareUrl, feedbackText, tone = "accent" }) {
-  document.getElementById("matchCode").value = code;
   const codeDisplay = document.getElementById("gameCodeDisplay");
   if (codeDisplay) codeDisplay.textContent = code;
 
   const shareInput = document.getElementById("shareLinkInput");
   if (shareInput) shareInput.value = shareUrl;
 
-  const feedback = document.getElementById("copyFeedback");
-  if (feedback && feedbackText !== undefined) {
-    feedback.textContent = feedbackText;
-    feedback.dataset.tone = tone;
+  if (feedbackText !== undefined) {
+    setCopyFeedback(feedbackText, tone);
   }
+}
+
+function setCopyFeedback(text, tone = "accent") {
+  const feedback = document.getElementById("copyFeedback");
+  if (!feedback) return;
+  feedback.textContent = text;
+  feedback.dataset.tone = tone;
 }
 
 export function setJoinFormOpen(open) {
@@ -103,7 +104,100 @@ export function setJoinFormOpen(open) {
   }
 }
 
+function getStateUiConfig(state, GameState) {
+  switch (state) {
+    case GameState.IDLE:
+      return {
+        playText: "Play Now",
+        showLobby: true,
+        pill: ["Ready", "ready"],
+        side: "local",
+        gameActive: false,
+      };
+    case GameState.COUNTDOWN_LOCAL:
+      return {
+        playText: "Starting...",
+        playDisabled: true,
+        quitText: "Quit Game",
+        pill: ["VS AI", "local"],
+        side: "local",
+      };
+    case GameState.PLAYING_LOCAL:
+      return {
+        playText: "Playing vs AI",
+        playing: true,
+        pauseText: "Pause",
+        quitText: "Quit Game",
+        pill: ["VS AI", "local"],
+        side: "local",
+        gameActive: true,
+      };
+    case GameState.PAUSED:
+      return {
+        playText: "Paused",
+        pauseText: "Resume",
+        quitText: "Quit Game",
+        pill: ["Paused", "warn"],
+      };
+    case GameState.CONNECTING:
+      return {
+        playText: "Connecting...",
+        playDisabled: true,
+        showActiveMatch: true,
+        pill: ["Connecting", "warn"],
+        side: "multi",
+      };
+    case GameState.WAITING:
+      return {
+        playText: "Waiting...",
+        playDisabled: true,
+        showActiveMatch: true,
+        pill: ["Waiting", "waiting"],
+        side: "multi",
+      };
+    case GameState.COUNTDOWN_MULTI:
+      return {
+        playText: "Get Ready!",
+        playDisabled: true,
+        pill: ["Starting", "live"],
+        side: "multi",
+      };
+    case GameState.PLAYING_MULTI:
+      return {
+        playText: "In Match",
+        playing: true,
+        pill: ["Live", "live"],
+        side: "multi",
+        gameActive: true,
+      };
+    case GameState.GAME_OVER_LOCAL:
+    case GameState.GAME_OVER_MULTI:
+      return {
+        playText: "Game Over",
+        pill: ["Finished", "ready"],
+      };
+    case GameState.RECONNECTING:
+      return {
+        playText: "Reconnecting...",
+        playDisabled: true,
+        pill: ["Reconnecting", "warn"],
+      };
+    case GameState.DISCONNECTED:
+      return {
+        playText: "Disconnected",
+        quitText: "Back to Menu",
+        pill: ["Disconnected", "error"],
+        gameActive: false,
+      };
+    default:
+      return null;
+  }
+}
+
 export function updateUIForState(state, GameState, { playerId = null } = {}) {
+  const cfg = getStateUiConfig(state, GameState);
+  if (!cfg) return;
+
   const playBtn = document.getElementById("playBtn");
   const lobbyControls = document.getElementById("lobbyControls");
   const activeMatchControls = document.getElementById("activeMatchControls");
@@ -111,135 +205,29 @@ export function updateUIForState(state, GameState, { playerId = null } = {}) {
   const pauseBtn = document.getElementById("pauseBtn");
   const statusPill = document.getElementById("matchStatusPill");
 
-  const setStatusPill = (label, tone) => {
-    if (!statusPill) return;
-    statusPill.textContent = label;
-    statusPill.dataset.tone = tone;
-  };
+  playBtn.textContent = cfg.playText;
+  playBtn.disabled = Boolean(cfg.playDisabled);
+  playBtn.classList.toggle("playing", Boolean(cfg.playing));
+  lobbyControls.hidden = !cfg.showLobby;
+  activeMatchControls.hidden = !cfg.showActiveMatch;
 
-  pauseBtn.hidden = true;
-  quitBtn.hidden = true;
-  quitBtn.textContent = "Quit Game";
+  pauseBtn.hidden = !cfg.pauseText;
+  if (cfg.pauseText) pauseBtn.textContent = cfg.pauseText;
 
-  switch (state) {
-    case GameState.IDLE:
-      playBtn.textContent = "Play Now";
-      playBtn.disabled = false;
-      playBtn.classList.remove("playing");
-      lobbyControls.hidden = false;
-      activeMatchControls.hidden = true;
-      setStatusPill("Ready", "ready");
-      updateSideLabels({ isLocal: true, playerId: 0 });
-      document.body.classList.remove("game-active");
-      break;
+  quitBtn.hidden = !cfg.quitText;
+  quitBtn.textContent = cfg.quitText ?? "Quit Game";
 
-    case GameState.COUNTDOWN_LOCAL:
-      playBtn.textContent = "Starting...";
-      playBtn.disabled = true;
-      playBtn.classList.remove("playing");
-      lobbyControls.hidden = true;
-      activeMatchControls.hidden = true;
-      quitBtn.hidden = false;
-      setStatusPill("VS AI", "local");
-      updateSideLabels({ isLocal: true, playerId: 0 });
-      break;
-
-    case GameState.PLAYING_LOCAL:
-      playBtn.textContent = "Playing vs AI";
-      playBtn.disabled = false;
-      playBtn.classList.add("playing");
-      lobbyControls.hidden = true;
-      activeMatchControls.hidden = true;
-      pauseBtn.hidden = false;
-      pauseBtn.textContent = "Pause";
-      quitBtn.hidden = false;
-      setStatusPill("VS AI", "local");
-      updateSideLabels({ isLocal: true, playerId: 0 });
-      document.body.classList.add("game-active");
-      break;
-
-    case GameState.PAUSED:
-      playBtn.textContent = "Paused";
-      playBtn.disabled = false;
-      playBtn.classList.remove("playing");
-      lobbyControls.hidden = true;
-      activeMatchControls.hidden = true;
-      pauseBtn.hidden = false;
-      pauseBtn.textContent = "Resume";
-      quitBtn.hidden = false;
-      setStatusPill("Paused", "warn");
-      break;
-
-    case GameState.CONNECTING:
-      playBtn.textContent = "Connecting...";
-      playBtn.disabled = true;
-      playBtn.classList.remove("playing");
-      lobbyControls.hidden = true;
-      activeMatchControls.hidden = false;
-      setStatusPill("Connecting", "warn");
-      updateSideLabels({ isLocal: false, playerId });
-      break;
-
-    case GameState.WAITING:
-      playBtn.textContent = "Waiting...";
-      playBtn.disabled = true;
-      lobbyControls.hidden = true;
-      activeMatchControls.hidden = false;
-      setStatusPill("Waiting", "waiting");
-      updateSideLabels({ isLocal: false, playerId });
-      break;
-
-    case GameState.COUNTDOWN_MULTI:
-      playBtn.textContent = "Get Ready!";
-      playBtn.disabled = true;
-      playBtn.classList.remove("playing");
-      lobbyControls.hidden = true;
-      activeMatchControls.hidden = true;
-      setStatusPill("Starting", "live");
-      updateSideLabels({ isLocal: false, playerId });
-      break;
-
-    case GameState.PLAYING_MULTI:
-      playBtn.textContent = "In Match";
-      playBtn.disabled = false;
-      playBtn.classList.add("playing");
-      lobbyControls.hidden = true;
-      activeMatchControls.hidden = true;
-      setStatusPill("Live", "live");
-      updateSideLabels({ isLocal: false, playerId });
-      document.body.classList.add("game-active");
-      break;
-
-    case GameState.GAME_OVER_LOCAL:
-    case GameState.GAME_OVER_MULTI:
-      playBtn.textContent = "Game Over";
-      playBtn.disabled = false;
-      playBtn.classList.remove("playing");
-      lobbyControls.hidden = true;
-      activeMatchControls.hidden = true;
-      setStatusPill("Finished", "ready");
-      break;
-
-    case GameState.RECONNECTING:
-      playBtn.textContent = "Reconnecting...";
-      playBtn.disabled = true;
-      playBtn.classList.remove("playing");
-      lobbyControls.hidden = true;
-      activeMatchControls.hidden = true;
-      setStatusPill("Reconnecting", "warn");
-      break;
-
-    case GameState.DISCONNECTED:
-      playBtn.textContent = "Disconnected";
-      playBtn.disabled = false;
-      playBtn.classList.remove("playing");
-      lobbyControls.hidden = true;
-      activeMatchControls.hidden = true;
-      quitBtn.hidden = false;
-      quitBtn.textContent = "Back to Menu";
-      setStatusPill("Disconnected", "error");
-      document.body.classList.remove("game-active");
-      break;
+  if (statusPill && cfg.pill) {
+    [statusPill.textContent, statusPill.dataset.tone] = cfg.pill;
+  }
+  if (cfg.side) {
+    updateSideLabels({
+      isLocal: cfg.side === "local",
+      playerId: cfg.side === "local" ? 0 : playerId,
+    });
+  }
+  if (typeof cfg.gameActive === "boolean") {
+    document.body.classList.toggle("game-active", cfg.gameActive);
   }
 }
 
@@ -301,31 +289,21 @@ export function bindUIEvents({
   // Copy code button
   document.getElementById("copyCodeBtn")?.addEventListener("click", async () => {
     const code = document.getElementById("gameCodeDisplay")?.textContent ?? "";
-    const feedback = document.getElementById("copyFeedback");
     try {
       await navigator.clipboard?.writeText(code);
-      if (feedback) {
-        feedback.textContent = "Code copied";
-        feedback.dataset.tone = "accent";
-      }
+      setCopyFeedback("Code copied", "accent");
     } catch {
       const link = document.getElementById("shareLinkInput")?.value ?? "";
       try {
         await navigator.clipboard?.writeText(link);
-        if (feedback) {
-          feedback.textContent = "Link copied";
-          feedback.dataset.tone = "accent";
-        }
+        setCopyFeedback("Link copied", "accent");
       } catch {
-        if (feedback) {
-          feedback.textContent = "Share the code above";
-          feedback.dataset.tone = "muted";
-        }
+        setCopyFeedback("Share the code above", "muted");
       }
     }
     if (copyFeedbackTimer) clearTimeout(copyFeedbackTimer);
     copyFeedbackTimer = setTimeout(() => {
-      if (feedback) feedback.textContent = "";
+      setCopyFeedback("", "accent");
       copyFeedbackTimer = null;
     }, 2000);
   });
@@ -383,13 +361,7 @@ export function bindUIEvents({
 
   // Pause shortcut (local games only; ignore while typing in inputs).
   window.addEventListener("keydown", (e) => {
-    const target = e.target;
-    if (
-      target instanceof HTMLElement &&
-      (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
-    ) {
-      return;
-    }
+    if (isTextInputFocused(e.target)) return;
     if (e.key === "Escape" || e.key === "p" || e.key === "P") {
       onTogglePause();
     }

@@ -20,13 +20,13 @@ npm run build && npm run dev  # http://localhost:8787
 
 ## How to Play
 
-| Mode            | How                                     |
-| --------------- | --------------------------------------- |
-| **Multiplayer** | Click **CHALLENGE** → share link → JOIN |
-| **VS AI**       | Click **PLAY**                          |
+| Mode            | How                                                            |
+| --------------- | -------------------------------------------------------------- |
+| **Multiplayer** | Click **Challenge a Friend** → share link → **Join with Code** |
+| **VS AI**       | Click **Play Now**                                             |
 
-**Controls:** Arrow keys or W/S · Touch on mobile  
-**Rules:** First to 5. Hit position affects ball trajectory.
+**Controls:** Arrow keys or W/S (`P`/`Esc` to pause VS AI) · Touch buttons or drag directly on the court on mobile  
+**Rules:** First to 5. Hit position and paddle velocity spin the ball.
 
 ## Architecture
 

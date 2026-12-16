@@ -68,7 +68,7 @@ self.addEventListener("fetch", (event) => {
   const isStatic =
     url.pathname.startsWith("/client_wasm/") ||
     url.pathname.startsWith("/icons/") ||
-    /\.(js|css|wasm|png|svg|webmanifest)$/.test(url.pathname);
+    /\.(m?js|css|wasm|png|svg|webmanifest)$/.test(url.pathname);
 
   if (isStatic) {
     event.respondWith(

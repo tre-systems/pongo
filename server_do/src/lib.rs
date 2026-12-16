@@ -148,6 +148,18 @@ impl DurableObject for MatchDO {
     }
 }
 
+fn attach_player_id(ws: &WebSocket, player_id: u8) {
+    if let Err(e) = ws.serialize_attachment(player_id) {
+        console_error!("DO: Failed to attach player id: {e:?}");
+    }
+}
+
+fn send_s2c(ws: &WebSocket, msg: &S2C) {
+    if let Ok(bytes) = msg.to_bytes() {
+        let _ = ws.send_with_bytes(&bytes);
+    }
+}
+
 impl MatchDO {
     /// Handle incoming C2S message
     async fn handle_c2s_message(&self, ws: WebSocket, msg: C2S) -> Result<()> {
@@ -157,17 +169,9 @@ impl MatchDO {
                 C2S::Join { .. } if gs.match_state == MatchState::Paused => {
                     // A player is returning to a slot held open during the grace period.
                     if let Some(player_id) = gs.reconnect_player(Box::new(ws.clone())) {
-                        if let Err(e) = ws.serialize_attachment(player_id) {
-                            console_error!("DO: Failed to attach player id: {e:?}");
-                        }
-                        let welcome = S2C::Welcome { player_id };
-                        if let Ok(bytes) = welcome.to_bytes() {
-                            let _ = ws.send_with_bytes(&bytes);
-                        }
-                        let state_msg = gs.generate_state_message();
-                        if let Ok(bytes) = state_msg.to_bytes() {
-                            let _ = ws.send_with_bytes(&bytes);
-                        }
+                        attach_player_id(&ws, player_id);
+                        send_s2c(&ws, &S2C::Welcome { player_id });
+                        send_s2c(&ws, &gs.generate_state_message());
                     } else {
                         gs.env
                             .log("DO: Reconnect Join but no open slot to resume".to_string());
@@ -180,19 +184,11 @@ impl MatchDO {
                     if let Some((player_id, was_empty)) = gs.add_player(Box::new(ws.clone())) {
                         // Tag this socket with its player id so we can identify it on
                         // close/ping (the hibernation API gives us back the same socket).
-                        if let Err(e) = ws.serialize_attachment(player_id) {
-                            console_error!("DO: Failed to attach player id: {e:?}");
-                        }
+                        attach_player_id(&ws, player_id);
                         gs.env.log(format!(
                             "DO: Player {player_id} joining (clients was empty: {was_empty})"
                         ));
-                        // Send Welcome message
-                        let welcome = S2C::Welcome { player_id };
-                        if let Ok(bytes) = welcome.to_bytes() {
-                            let _ = ws.send_with_bytes(&bytes);
-                        }
-
-                        // Broadcast the initial state to everyone in the room.
+                        send_s2c(&ws, &S2C::Welcome { player_id });
                         gs.broadcast_state();
                         Some(was_empty)
                     } else {
@@ -222,10 +218,7 @@ impl MatchDO {
                         }
                     }
 
-                    let pong = S2C::Pong { t_ms };
-                    if let Ok(bytes) = pong.to_bytes() {
-                        let _ = ws.send_with_bytes(&bytes);
-                    }
+                    send_s2c(&ws, &S2C::Pong { t_ms });
                     None
                 }
             }

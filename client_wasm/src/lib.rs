@@ -31,6 +31,9 @@ use wasm_bindgen::prelude::*;
 #[cfg(target_arch = "wasm32")]
 use web_sys::{window, HtmlCanvasElement, KeyboardEvent};
 
+#[cfg(target_arch = "wasm32")]
+const PADDLE_CENTER_Y: f32 = game_core::Params::ARENA_HEIGHT / 2.0;
+
 /// Main client state
 #[cfg(target_arch = "wasm32")]
 pub struct Client {
@@ -54,6 +57,35 @@ pub struct Client {
     input_dedup: input::InputDeduplicator,
     pending_paddle_hit: bool,
     pending_wall_hit: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Client {
+    fn clear_ephemeral(&mut self) {
+        self.pointer_target_y = None;
+        self.pending_paddle_hit = false;
+        self.pending_wall_hit = false;
+        self.input_dedup.reset();
+    }
+
+    fn reset_sim_clock(&mut self) {
+        self.last_frame_time = 0.0;
+        self.last_sim_time = 0.0;
+        self.sim_accumulator = 0.0;
+    }
+
+    fn reset_fps(&mut self) {
+        self.fps = 0.0;
+        self.fps_frame_count = 0;
+        self.fps_last_update = 0.0;
+    }
+
+    fn reset_court(&mut self) {
+        self.local_paddle_y = PADDLE_CENTER_Y;
+        self.local_paddle_initialized = false;
+        self.clear_ephemeral();
+        self.renderer.clear_trail();
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -82,7 +114,7 @@ impl WasmClient {
             ping_ms: 0.0,
             ping_pending: None,
             local_game: None,
-            local_paddle_y: 12.0,
+            local_paddle_y: PADDLE_CENTER_Y,
             local_paddle_initialized: false,
             pointer_target_y: None,
             input_seq: 0,
@@ -220,48 +252,28 @@ impl WasmClient {
             return Ok(());
         }
 
-        // Check for state changes that require local reset vs reconnect preservation.
+        // Reset court/clocks on fresh matches or rematches, while preserving the
+        // buffered snapshot across a mid-match reconnect resume.
         let is_rematch_countdown =
             matches!(msg, proto::S2C::Countdown { .. }) && client.game_state.winner.is_some();
-        match msg {
+        match &msg {
             proto::S2C::Welcome { .. } => {
                 client.local_paddle_initialized = false;
-                client.pointer_target_y = None;
-                client.input_dedup.reset();
-                client.pending_paddle_hit = false;
-                client.pending_wall_hit = false;
+                client.clear_ephemeral();
             }
             proto::S2C::MatchFound => {
-                client.local_paddle_y = 12.0;
-                client.local_paddle_initialized = false;
-                client.pointer_target_y = None;
-                client.input_dedup.reset();
-                client.pending_paddle_hit = false;
-                client.pending_wall_hit = false;
-                client.renderer.clear_trail();
-                client.last_frame_time = 0.0;
-                client.last_sim_time = 0.0;
-                client.sim_accumulator = 0.0;
+                client.reset_court();
+                client.reset_sim_clock();
             }
             proto::S2C::Countdown { .. } if is_rematch_countdown => {
-                client.local_paddle_y = 12.0;
-                client.local_paddle_initialized = false;
-                client.pointer_target_y = None;
-                client.input_dedup.reset();
-                client.pending_paddle_hit = false;
-                client.pending_wall_hit = false;
-                client.renderer.clear_trail();
-                client.last_frame_time = 0.0;
-                client.last_sim_time = 0.0;
-                client.sim_accumulator = 0.0;
+                client.reset_court();
+                client.reset_sim_clock();
             }
             proto::S2C::Countdown { .. } | proto::S2C::GameStart => {
                 client.input_dedup.reset();
                 client.pending_paddle_hit = false;
                 client.pending_wall_hit = false;
-                client.last_frame_time = 0.0;
-                client.last_sim_time = 0.0;
-                client.sim_accumulator = 0.0;
+                client.reset_sim_clock();
             }
             _ => {}
         }
@@ -362,29 +374,20 @@ impl WasmClient {
 
     #[wasm_bindgen]
     pub fn reset_local_state(&mut self) {
-        let client = &mut self.0;
-        client.game_state.reset();
-        client.pointer_target_y = None;
-        client.pending_paddle_hit = false;
-        client.pending_wall_hit = false;
-        client.input_dedup.reset();
-        client.renderer.clear_trail();
+        self.0.game_state.reset();
+        self.0.clear_ephemeral();
+        self.0.renderer.clear_trail();
     }
 
     #[wasm_bindgen]
     pub fn get_input_bytes(&mut self) -> Vec<u8> {
         let client = &mut self.0;
-        if !client.input_dedup.should_send(client.local_paddle_y) {
+        if client.local_game.is_some() || !client.input_dedup.should_send(client.local_paddle_y) {
             return Vec::new();
         }
 
-        let pid = client.game_state.get_player_id().unwrap_or(0);
-        if client.local_game.is_some() {
-            return network::create_input_message(pid, client.local_paddle_y, 0)
-                .unwrap_or_default();
-        }
-
         // Client is authoritative over its own paddle: send the current Y.
+        let pid = client.game_state.get_player_id().unwrap_or(0);
         let seq = client.input_seq;
         client.input_seq = seq.wrapping_add(1);
 
@@ -443,19 +446,9 @@ impl WasmClient {
         self.0.local_game = Some(LocalGame::new(seed));
         self.0.game_state.reset();
         self.0.game_state.set_player_id(0);
-        self.0.local_paddle_y = 12.0;
-        self.0.pointer_target_y = None;
-        self.0.pending_paddle_hit = false;
-        self.0.pending_wall_hit = false;
-        self.0.input_dedup.reset();
-        self.0.renderer.clear_trail();
-        // Reset simulation timing
-        self.0.last_sim_time = 0.0;
-        self.0.last_frame_time = 0.0;
-        self.0.fps = 0.0;
-        self.0.fps_frame_count = 0;
-        self.0.fps_last_update = 0.0;
-        self.0.sim_accumulator = 0.0;
+        self.0.reset_court();
+        self.0.reset_sim_clock();
+        self.0.reset_fps();
     }
 
     #[wasm_bindgen]
@@ -463,45 +456,24 @@ impl WasmClient {
         self.0.local_game = None;
         self.0.game_state.reset();
         self.0.paddle_dir = 0;
-        self.0.local_paddle_y = 12.0;
-        self.0.pointer_target_y = None;
-        self.0.pending_paddle_hit = false;
-        self.0.pending_wall_hit = false;
-        self.0.input_dedup.reset();
-        self.0.renderer.clear_trail();
+        self.0.reset_court();
     }
 
     /// Reset only the simulation clock (not the game). Call when resuming from a
     /// pause so the first frame doesn't accumulate a large dt and fast-forward.
     #[wasm_bindgen]
     pub fn reset_sim_timing(&mut self) {
-        self.0.last_sim_time = 0.0;
-        self.0.last_frame_time = 0.0;
-        self.0.sim_accumulator = 0.0;
+        self.0.reset_sim_clock();
     }
 
     /// Reset client state for a new multiplayer session
     #[wasm_bindgen]
     pub fn reset_for_multiplayer(&mut self) {
-        // Clear any local game
         self.0.local_game = None;
-        // Reset game state
         self.0.game_state.reset();
-        // Reset paddle state
-        self.0.local_paddle_y = 12.0;
-        self.0.local_paddle_initialized = false;
-        self.0.pointer_target_y = None;
-        self.0.pending_paddle_hit = false;
-        self.0.pending_wall_hit = false;
-        self.0.input_dedup.reset();
-        self.0.renderer.clear_trail();
-        // Reset timing
-        self.0.last_frame_time = 0.0;
-        self.0.last_sim_time = 0.0;
-        self.0.fps = 0.0;
-        self.0.fps_frame_count = 0;
-        self.0.fps_last_update = 0.0;
-        self.0.sim_accumulator = 0.0;
+        self.0.reset_court();
+        self.0.reset_sim_clock();
+        self.0.reset_fps();
     }
 
     #[wasm_bindgen]

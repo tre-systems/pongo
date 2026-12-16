@@ -10,7 +10,7 @@ function fallbackRelease() {
 }
 
 writeFileSync(
-  "lobby_worker/sentry-config.js",
+  "worker/pkg/sentry-config.js",
   `window.TRE_STATIC_SENTRY_CONFIG = ${JSON.stringify(
     {
       app: "pongo",

@@ -3,7 +3,7 @@
 // module stays decoupled from the FSM/networking core. Listeners attach once.
 let inputSetup = false;
 
-function isTextInputFocused(target) {
+export function isTextInputFocused(target) {
   return (
     target instanceof HTMLElement &&
     (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
@@ -19,6 +19,14 @@ export function setupInput(client, sendInput) {
   const upKeys = ["ArrowUp", "w", "W"];
   const downKeys = ["ArrowDown", "s", "S"];
 
+  const releaseKeys = (keys) => {
+    for (const key of keys) {
+      if (pressedKeys.delete(key) && client) {
+        client.handle_key_string(key, false);
+      }
+    }
+  };
+
   window.addEventListener(
     "keydown",
     (e) => {
@@ -27,23 +35,8 @@ export function setupInput(client, sendInput) {
       }
       if (gameKeys.includes(e.key)) {
         e.preventDefault();
-        if (upKeys.includes(e.key)) {
-          downKeys.forEach((key) => {
-            if (pressedKeys.has(key)) {
-              pressedKeys.delete(key);
-              if (client) client.handle_key_string(key, false);
-            }
-          });
-          pressedKeys.add(e.key);
-        } else if (downKeys.includes(e.key)) {
-          upKeys.forEach((key) => {
-            if (pressedKeys.has(key)) {
-              pressedKeys.delete(key);
-              if (client) client.handle_key_string(key, false);
-            }
-          });
-          pressedKeys.add(e.key);
-        }
+        releaseKeys(upKeys.includes(e.key) ? downKeys : upKeys);
+        pressedKeys.add(e.key);
       }
       if (client) {
         client.on_key_down(e);
@@ -80,49 +73,31 @@ export function setupInput(client, sendInput) {
   const findTouchBtn = (target) =>
     target instanceof Element ? target.closest(".touch-btn") : null;
 
-  const handlePointerUpdate = (x, y) => {
-    const target = findTouchBtn(document.elementFromPoint(x, y));
-
-    let newDir = 0;
-    if (target) {
-      newDir = target.dataset.dir === "up" ? -1 : 1;
-    }
-
+  const setTouchDir = (newDir) => {
     document.querySelectorAll(".touch-btn").forEach((btn) => {
-      if (newDir !== 0 && btn.dataset.dir === (newDir === -1 ? "up" : "down")) {
-        btn.classList.add("pressed");
-      } else {
-        btn.classList.remove("pressed");
-      }
+      const pressed = newDir !== 0 && btn.dataset.dir === (newDir === -1 ? "up" : "down");
+      btn.classList.toggle("pressed", pressed);
     });
 
-    if (newDir !== currentTouchDir) {
-      if (!client) return;
-
-      if (currentTouchDir === -1) client.handle_key_string(UP_KEY, false);
-      if (currentTouchDir === 1) client.handle_key_string(DOWN_KEY, false);
-
-      if (newDir === -1) client.handle_key_string(UP_KEY, true);
-      if (newDir === 1) client.handle_key_string(DOWN_KEY, true);
-
-      currentTouchDir = newDir;
-      sendInput();
+    if (newDir === currentTouchDir || !client) return;
+    if (currentTouchDir !== 0) {
+      client.handle_key_string(currentTouchDir === -1 ? UP_KEY : DOWN_KEY, false);
     }
+    if (newDir !== 0) {
+      client.handle_key_string(newDir === -1 ? UP_KEY : DOWN_KEY, true);
+    }
+    currentTouchDir = newDir;
+    sendInput();
+  };
+
+  const handlePointerUpdate = (x, y) => {
+    const target = findTouchBtn(document.elementFromPoint(x, y));
+    setTouchDir(target ? (target.dataset.dir === "up" ? -1 : 1) : 0);
   };
 
   const handlePointerEnd = () => {
     isPointerDown = false;
-
-    document.querySelectorAll(".touch-btn").forEach((btn) => {
-      btn.classList.remove("pressed");
-    });
-
-    if (currentTouchDir !== 0 && client) {
-      if (currentTouchDir === -1) client.handle_key_string(UP_KEY, false);
-      if (currentTouchDir === 1) client.handle_key_string(DOWN_KEY, false);
-      currentTouchDir = 0;
-      sendInput();
-    }
+    setTouchDir(0);
   };
 
   document.addEventListener(

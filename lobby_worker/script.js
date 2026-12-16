@@ -99,23 +99,17 @@ const FSM = {
       case FsmState.PlayingMulti:
         stopGameLoop();
         break;
-      case FsmState.Waiting:
+      case FsmState.CountdownLocal:
       case FsmState.CountdownMulti:
-        transport.stopEventPolling();
         hideCountdownNumber();
         break;
-      case FsmState.GameOverMulti:
-        transport.stopEventPolling();
-      // fallthrough
       case FsmState.GameOverLocal:
+      case FsmState.GameOverMulti:
         hideVictoryOverlay();
         break;
       case FsmState.Reconnecting:
         transport.stopReconnect();
         hideReconnectOverlay();
-        break;
-      case FsmState.CountdownLocal:
-        hideCountdownNumber();
         break;
     }
   },
@@ -136,7 +130,6 @@ const FSM = {
         await enterConnecting();
         break;
       case FsmState.Waiting:
-        transport.startEventPolling();
         announceStatus("Waiting for opponent");
         break;
       case FsmState.CountdownMulti:
@@ -144,12 +137,6 @@ const FSM = {
         break;
       case FsmState.PlayingMulti:
         enterPlayingMulti();
-        break;
-      case FsmState.GameOverLocal:
-      case FsmState.GameOverMulti:
-        if (state === FsmState.GameOverMulti) {
-          transport.startEventPolling();
-        }
         break;
       case FsmState.Reconnecting:
         enterReconnecting();
@@ -196,6 +183,20 @@ async function ensureClient() {
   return client;
 }
 
+function syncScoreFromClient(options) {
+  if (!client) return null;
+  const score = client.get_score();
+  if (score.length < 2) return null;
+  syncScoreDisplay(score[0], score[1], options);
+  return score;
+}
+
+function finishMatch(winner, score) {
+  showVictory(winner, score);
+  announceStatus(winner === "you" ? "Victory" : "Defeat");
+  FSM.transition("GAME_OVER");
+}
+
 // ========================================
 // State Entry Handlers
 // ========================================
@@ -203,6 +204,7 @@ function enterIdle() {
   transport.close();
   stopGameLoop();
   resetScoreDisplay();
+  updateMetricsDisplay(0, 0);
   currentMatchCode = null;
   currentPlayerId = null;
 
@@ -216,7 +218,6 @@ function enterIdle() {
     url.searchParams.delete("code");
     window.history.pushState({}, "", url);
   }
-  document.getElementById("matchCode").value = "";
 }
 
 async function enterCountdownLocal() {
@@ -249,7 +250,7 @@ async function enterConnecting() {
   initAudio();
   await ensureClient();
 
-  const code = currentMatchCode || document.getElementById("matchCode").value.trim().toUpperCase();
+  const code = (currentMatchCode ?? "").trim().toUpperCase();
   if (code.length !== 5) {
     FSM.transition("CONNECTION_FAILED");
     return;
@@ -271,10 +272,7 @@ function enterCountdownMulti(resuming = false) {
     // Reconnect resume: preserve buffered snapshot and scoreboard during the countdown.
     client.reset_sim_timing();
     client.draw_snapshot();
-    const score = client.get_score();
-    if (score.length >= 2) {
-      syncScoreDisplay(score[0], score[1], { silent: true });
-    }
+    syncScoreFromClient({ silent: true });
   } else {
     client.reset_for_multiplayer();
     client.draw_snapshot();
@@ -283,12 +281,7 @@ function enterCountdownMulti(resuming = false) {
 }
 
 function enterPlayingMulti() {
-  if (client) {
-    const score = client.get_score();
-    if (score.length >= 2) {
-      syncScoreDisplay(score[0], score[1], { silent: true });
-    }
-  }
+  syncScoreFromClient({ silent: true });
   setupInput(client, transport.sendInput);
   startRenderLoop();
   transport.startPingAndInputTimers();
@@ -363,20 +356,12 @@ function syncClientViewAfterMessage() {
 
   if (FSM.state === GameState.COUNTDOWN_MULTI) {
     client.draw_snapshot();
-    const score = client.get_score();
-    if (score.length >= 2) {
-      syncScoreDisplay(score[0], score[1], { silent: true });
-    }
+    syncScoreFromClient({ silent: true });
   } else if (FSM.state === GameState.PLAYING_MULTI) {
-    const score = client.get_score();
-    if (score.length >= 2) {
-      syncScoreDisplay(score[0], score[1]);
-    }
+    const score = syncScoreFromClient();
     const winner = client.get_winner();
     if (winner) {
-      showVictory(winner, score);
-      announceStatus(winner === "you" ? "Victory" : "Defeat");
-      FSM.transition("GAME_OVER");
+      finishMatch(winner, score);
     }
   }
 }
@@ -401,22 +386,12 @@ function startRenderLoop() {
           updateMetricsDisplay(metrics[0], metrics[1]);
         }
 
-        const score = client.get_score();
-        if (score.length >= 2) {
-          syncScoreDisplay(score[0], score[1]);
-
-          const winner = client.get_winner();
+        const score = syncScoreFromClient();
+        if (score) {
+          const winner =
+            client.get_winner() ?? (score[0] >= 5 ? "you" : score[1] >= 5 ? "opponent" : null);
           if (winner) {
-            showVictory(winner, score);
-            announceStatus(winner === "you" ? "Victory" : "Defeat");
-            FSM.transition("GAME_OVER");
-            return;
-          }
-          if (score[0] >= 5 || score[1] >= 5) {
-            const winnerName = score[0] >= 5 ? "you" : "opponent";
-            showVictory(winnerName, score);
-            announceStatus(winnerName === "you" ? "Victory" : "Defeat");
-            FSM.transition("GAME_OVER");
+            finishMatch(winner, score);
             return;
           }
         }
@@ -489,7 +464,6 @@ async function createMatch() {
 
 async function joinWithCode(code) {
   if (FSM.state !== GameState.IDLE) return;
-  document.getElementById("matchCode").value = code;
   currentMatchCode = code;
   await FSM.transition("JOIN_MATCH");
 }
@@ -560,7 +534,6 @@ async function main() {
     const urlParams = new URLSearchParams(window.location.search);
     const code = urlParams.get("code")?.trim().toUpperCase();
     if (code && code.length === 5) {
-      document.getElementById("matchCode").value = code;
       currentMatchCode = code;
       await FSM.transition("JOIN_MATCH");
     }
