@@ -7,9 +7,19 @@ test.describe("Pongo smoke & accessibility", () => {
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
 
-    await page.goto("/");
+    const response = await page.goto("/");
+    expect(response?.headers()["x-content-type-options"]).toBe("nosniff");
+    expect(response?.headers()["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+    expect(response?.headers()["x-frame-options"]).toBe("DENY");
+    expect(response?.headers()["permissions-policy"]).toContain("camera=()");
+
     await expect(page).toHaveTitle(/Pongo/);
     await expect(page.locator("h1.game-title")).toHaveText("PONGO");
+
+    const ogImage = await page.locator('meta[property="og:image"]').getAttribute("content");
+    expect(ogImage).toMatch(/\/icons\/og-card\.png$/);
+    const ogRes = await page.request.get("/icons/og-card.png");
+    expect(ogRes.status()).toBe(200);
 
     const viewportContent = await page.locator('meta[name="viewport"]').getAttribute("content");
     expect(viewportContent).not.toMatch(/user-scalable\s*=\s*no/i);
