@@ -50,7 +50,7 @@ jobs:
         run: cargo fmt --check
 
       - name: Check formatting (Prettier)
-        run: npx --yes prettier@3.7.4 --check .
+        run: npx --yes prettier@3.9.10 --check .
 
       - name: Run Node tests (PWA & Sentry filter)
         run: npm run test:pwa && npm run test:scanner

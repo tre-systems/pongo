@@ -22,10 +22,7 @@ const sentryOptions = (env) => {
       if (isScannerTransaction(name)) return 0;
       return env.SENTRY_ENVIRONMENT === "production" ? 0.01 : 0;
     },
-    // Keep RPC trace propagation OFF. When enabled, Sentry wraps RPC-capable
-    // bindings (including the MATCH Durable Object namespace) to inject trace
-    // headers; the workers-rs 0.6.7 binding cast then rejects the wrapped binding
-    // ("bound DurableObjectNamespace"), which 500s every Durable Object route.
+    // Keep RPC trace propagation OFF so Sentry does not wrap DO RPC arguments.
     enableRpcTracePropagation: false,
     beforeSend(event) {
       if (event.request) {
@@ -51,6 +48,11 @@ const isDynamicRoute = (req) => {
   return pathname === "/create" || pathname.startsWith("/join/") || pathname.startsWith("/ws/");
 };
 
+// Sentry >=10.6x unconditionally proxies DurableObjectNamespace bindings in
+// instrumentEnv, which breaks workers-rs 0.6.7's instanceof binding cast
+// ("bound DurableObjectNamespace"). Preserve the raw workerd env for wasmFetch.
+const rawEnvByRequest = new WeakMap();
+
 const handler = {
   async fetch(req, env, ctx) {
     try {
@@ -59,8 +61,9 @@ const handler = {
         if (assetResponse.status !== 404) return assetResponse;
       }
 
+      const wasmEnv = rawEnvByRequest.get(req) ?? env;
       await ensureInit();
-      return await wasmFetch(req, env, ctx);
+      return await wasmFetch(req, wasmEnv, ctx);
     } catch (error) {
       // Log details server-side; don't leak internals (message/stack) to clients.
       console.error("Worker fetch error:", error);
@@ -76,7 +79,14 @@ const handler = {
   },
 };
 
-export default Sentry.withSentry(sentryOptions, handler);
+const sentryHandler = Sentry.withSentry(sentryOptions, handler);
+
+export default {
+  fetch(req, env, ctx) {
+    rawEnvByRequest.set(req, env);
+    return sentryHandler.fetch(req, env, ctx);
+  },
+};
 
 // The generated WasmMatchDO constructor is synchronous and needs the wasm
 // module ready. The DO runtime can construct it before the top-level init()
