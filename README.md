@@ -1,5 +1,7 @@
 # Pongo
 
+[![CI/CD](https://github.com/tre-systems/pongo/actions/workflows/ci.yml/badge.svg)](https://github.com/tre-systems/pongo/actions/workflows/ci.yml)
+
 A multiplayer Pong game built with **Rust + WebAssembly** (client) and **Cloudflare Durable Objects** (server).
 
 **[Play now →](https://pongo.tre.systems)**
@@ -56,8 +58,9 @@ pongo/
 ```bash
 npm run build        # Build WASM
 npm run dev          # Local server
-npm run test         # Run tests
-npm run test:all     # Full pre-push gate (prettier, fmt, check, clippy, tests, diagrams)
+npm run test         # Run Rust unit tests
+npm run test:all     # Full pre-push gate (prettier, Node + Rust tests, fmt, check, clippy, diagrams)
+npm run test:e2e     # End-to-end browser suite (Playwright)
 npm run deploy       # Deploy to Cloudflare
 ```
 

@@ -10,6 +10,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: read
+
 jobs:
   check:
     name: Check & Test
@@ -48,6 +51,9 @@ jobs:
 
       - name: Check formatting (Prettier)
         run: npx --yes prettier@3.7.4 --check .
+
+      - name: Run Node tests (PWA & Sentry filter)
+        run: npm run test:pwa && npm run test:scanner
 
       - name: Run clippy
         run: cargo clippy --workspace -- -D warnings
